@@ -1,0 +1,32 @@
+{
+  "schemaVersion": "0.5.0",
+  "target": {
+    "campaignId": "game-test",
+    "characterId": "char-test"
+  },
+  "inventory": [
+    {
+      "name": "Rapier",
+      "quantity": 1,
+      "unitWeightLb": 2,
+      "equipped": true
+    },
+    {
+      "name": "Piton",
+      "quantity": 10,
+      "unitWeightLb": 0.25
+    },
+    {
+      "name": "Hourglass",
+      "quantity": 1,
+      "unitWeightLb": null
+    }
+  ],
+  "currency": {
+    "gp": 13,
+    "cp": 0,
+    "sp": 0,
+    "ep": 0,
+    "pp": 0
+  }
+}
