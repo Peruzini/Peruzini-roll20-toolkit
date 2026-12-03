@@ -20,5 +20,5 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --check extension/detector.js && node --check extension/identity.js && node --check extension/exporter.js && node --check extension/importer.js && node --check extension/popup.js
+      - run: node --check extension/detector.js && node --check extension/identity.js && node --check extension/exporter.js && node --check extension/importer.js && node --check extension/inventory.js && node --check extension/popup.js
       - run: node --test tests/*.test.cjs
