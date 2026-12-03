@@ -29,7 +29,11 @@ async function run(mode) {
     const first=await scan(tab.id);
     const resolved=first.resolved,id=resolved.identity;
     output.textContent=[id?"Identidade candidata localizada":"Identidade não confirmada","Campanha: "+(resolved.campaignName||"não detectada"),"Candidatas: "+(resolved.candidateCount??"indisponível"),...(id?["Personagem: "+id.characterName,"ID campanha: "+id.campaignId,"ID personagem: "+id.characterId]:[]),resolved.reason,"Escrita bloqueada."].join("\n");
-    if(mode==="scan")return;
+    if(mode==="scan"){
+      preview.textContent="Diagnóstico técnico (sem valores da ficha):\n"+JSON.stringify(first.reports.map(({frameId,report:r})=>({frameId,classicCampaignMarker:r.classicCampaignMarker,dualMarker:r.dualMarker,modernMarker:r.modernMarker,candidateCount:r.candidateCount,...r.diagnostics})),null,2);
+      preview.hidden=false;
+      return;
+    }
     if(!id)throw Error("Exportação bloqueada: identidade não confirmada.");
     const second=await scan(tab.id,id);
     if(!PeruziniIdentity.targetMatches(second.resolved,id)||second.resolved.identity.frameId!==id.frameId)throw Error("Alvo mudou durante a leitura.");
