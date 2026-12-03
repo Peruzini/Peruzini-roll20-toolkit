@@ -1,0 +1,65 @@
+{
+  "schemaVersion": "0.6.0",
+  "target": {
+    "campaignId": "game-test",
+    "characterId": "char-test"
+  },
+  "spellcasting": {
+    "ability": "charisma",
+    "expectedSaveDC": 13,
+    "expectedAttackBonus": 5
+  },
+  "spells": [
+    {
+      "name": "Synthetic Spray",
+      "level": 0,
+      "school": "conjuration",
+      "castingTime": "1 action",
+      "range": "10 ft",
+      "duration": "instantaneous",
+      "components": [
+        "V",
+        "S"
+      ],
+      "source": "racial",
+      "uses": {
+        "mode": "at-will"
+      },
+      "minCharacterLevel": 1,
+      "save": {
+        "ability": "constitution",
+        "dc": 13,
+        "onSuccess": "none"
+      },
+      "damage": {
+        "dice": "1d12",
+        "type": "poison"
+      }
+    },
+    {
+      "name": "Synthetic Friendship",
+      "level": 1,
+      "school": "enchantment",
+      "castingTime": "1 action",
+      "range": "30 ft",
+      "duration": "24 hours",
+      "components": [
+        "V",
+        "S",
+        "M"
+      ],
+      "material": "Food",
+      "source": "racial",
+      "uses": {
+        "mode": "at-will"
+      },
+      "targetRestriction": "Snakes only",
+      "minCharacterLevel": 1,
+      "save": {
+        "ability": "wisdom",
+        "dc": 13,
+        "onSuccess": "none"
+      }
+    }
+  ]
+}
