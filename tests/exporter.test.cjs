@@ -1,0 +1,15 @@
+const test=require("node:test");
+const assert=require("node:assert/strict");
+const {assemble}=require("../extension/exporter.js");
+const resolved={"status":"identified-candidate","identity":{"campaignId":"game-test","characterId":"char-test","characterName":"Synthetic hero"}};
+const base={"characterIds":["char-test"],"characterNames":["Synthetic hero"],"fields":[{"name":"attr_strength","value":"0"},{"name":"attr_gp","value":"13"},{"name":"attr_backstory","value":"Synthetic story"},{"section":"inventory","rowId":"row-a","name":"attr_itemname","value":"Rapier"},{"section":"inventory","rowId":"row-b","name":"attr_itemname","value":"Rapier"},{"section":"spell-cantrip","rowId":"row-c","name":"attr_spellname","value":"Test spell"}]};
+test("zero preserved",()=>assert.ok((()=>assemble(base,resolved).sections.abilities.strength==="0")()));
+test("missing field null",()=>assert.ok((()=>assemble(base,resolved).sections.abilities.dexterity===null)()));
+test("currency mapped",()=>assert.ok((()=>assemble(base,resolved).sections.currency.gp==="13")()));
+test("biography mapped",()=>assert.ok((()=>assemble(base,resolved).sections.biography.backstory==="Synthetic story")()));
+test("same name different rows retained",()=>assert.ok((()=>assemble(base,resolved).repeated.equipment.rows.length===2)()));
+test("spell level section retained",()=>assert.ok((()=>assemble(base,resolved).repeated.spells.rows[0].sourceSection==="spell-cantrip")()));
+test("unobserved section distinguished",()=>assert.ok((()=>assemble(base,resolved).repeated.attacks.status==="not-observed")()));
+test("conflict null",()=>assert.ok((()=>assemble({...base,fields:[...base.fields,{name:"attr_strength",value:"8"}]},resolved).sections.abilities.strength===null)()));
+test("wrong target rejected",()=>assert.ok((()=>{try{assemble({...base,characterIds:["other"]},resolved);return false}catch{return true}})()));
+test("unknown target rejected",()=>assert.ok((()=>{try{assemble(base,{status:"unknown"});return false}catch{return true}})()));
