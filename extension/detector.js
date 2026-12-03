@@ -28,8 +28,11 @@
     const modernMarker = !!doc.querySelector('[data-sheet-version="2024"]');
     const candidates = [];
     const candidateRoots = [];
+    const structuralGroups = [];
     for (const [container, fields] of groups) {
       const classification = classify({names:fields.map(el=>el.name)});
+      const names=new Set(fields.map(el=>el.name));
+      if(keys.some(k=>names.has(k)))structuralGroups.push({root:container.matches('.charsheet')?'charsheet':container.matches('[data-characterid], [data-character-id]')?'character-id-container':'form',present:keys.filter(k=>names.has(k)),missing:keys.filter(k=>!names.has(k)),characterIdMarker:!!container.closest('[data-characterid], [data-character-id]'),versionMarker:!!container.closest('[data-sheet-version]')});
       if (classification.status !== "classic-candidate") continue;
       const idOwner = container.closest("[data-characterid], [data-character-id]");
       const characterIds = attrs([container,idOwner],["data-characterid","data-character-id"]);
@@ -70,7 +73,7 @@
         });
       }
     }
-    return {candidateCount:candidates.length,candidates,campaignIds,campaignName,classicCampaignMarker:classicMarker,dualMarker,modernMarker};
+    return {candidateCount:candidates.length,candidates,campaignIds,campaignName,classicCampaignMarker:classicMarker,dualMarker,modernMarker,diagnostics:{structuralGroups,campaignIdCount:campaignIds.length}};
   }
   const api = {classify, inspectDocument};
   if (typeof module !== "undefined" && module.exports) module.exports = api;
