@@ -10,3 +10,11 @@ test("modern conflict",()=>assert.ok((()=>resolve(fixture({modernMarker:true})).
 test("target mismatch",()=>assert.ok((()=>!targetMatches(resolve(fixture()),{campaignId:"game-test",characterId:"other"}))()));
 test("write remains blocked",()=>assert.ok((()=>resolve(fixture()).writeAllowed===false)()));
 test("target match",()=>assert.ok((()=>targetMatches(resolve(fixture()),{campaignId:"game-test",characterId:"char-test"}))()));
+
+const framed=()=>[{frameId:0,report:{campaignIds:["game-test"],classicCampaignMarker:true,candidates:[],frameBindings:[{name:"frame-test",characterIds:["char-test"]}]}},{frameId:7,report:{frameName:"frame-test",candidates:[{characterIds:[],characterNames:["Synthetic hero"]}]}}];
+test("unique parent iframe linkage",()=>assert.equal(resolve(framed()).identity.characterId,"char-test"));
+test("duplicate frame names block",()=>{const f=framed();f.push({frameId:8,report:{frameName:"frame-test",candidates:[]}});assert.equal(resolve(f).status,"unknown");});
+test("conflicting parent markers block",()=>{const f=framed();f[0].report.frameBindings[0].characterIds.push("other");assert.equal(resolve(f).status,"unknown");});
+test("unlinked frame blocks",()=>{const f=framed();f[1].report.frameName="other";assert.equal(resolve(f).status,"unknown");});
+test("campaign still mandatory",()=>{const f=framed();f[0].report.campaignIds=[];assert.equal(resolve(f).status,"unknown");});
+test("iframe never enables write",()=>assert.equal(resolve(framed()).writeAllowed,false));
