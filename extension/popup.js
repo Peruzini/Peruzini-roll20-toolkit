@@ -1,11 +1,25 @@
 "use strict";
 const scanButton=document.getElementById("scan"), exportButton=document.getElementById("export"), output=document.getElementById("result");
 const importButton=document.getElementById("simulate"), fileInput=document.getElementById("patch"), preview=document.getElementById("preview");
-async function scan(tabId, expected=null) {
+async function scan(tabId) {
   const target={tabId,allFrames:true};
   await chrome.scripting.executeScript({target,files:["detector.js"]});
-  const frames=await chrome.scripting.executeScript({target,func:(id)=>globalThis.PeruziniDetector.inspectDocument(document,id),args:[expected]});
+  const frames=await chrome.scripting.executeScript({target,func:()=>globalThis.PeruziniDetector.inspectDocument(document)});
   const reports=frames.filter(f=>f.result).map(f=>({frameId:f.frameId,report:f.result}));
+  // Read only the campaign model's public identifier, not attributes, tokens or credentials.
+  const top=reports.find(r=>r.frameId===0)?.report;
+  if(top){
+    try{
+      const main=await chrome.scripting.executeScript({target:{tabId,frameIds:[0]},world:"MAIN",func:()=>{
+        const id=globalThis.d20?.Campaign?.id;
+        return typeof id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(id)?id:Number.isSafeInteger(id)&&id>0?String(id):null;
+      }});
+      const modelId=main[0]?.result;
+      if(modelId)top.campaignIds=[...new Set([...top.campaignIds,modelId])];
+      top.diagnostics.campaignModelIdPresent=!!modelId;
+    }catch{top.diagnostics.campaignModelIdPresent=false;}
+    top.diagnostics.campaignIdCount=top.campaignIds.length;
+  }
   return {reports,resolved:PeruziniIdentity.resolve(reports)};
 }
 function download(data) {
@@ -35,9 +49,15 @@ async function run(mode) {
       return;
     }
     if(!id)throw Error("Exportação bloqueada: identidade não confirmada.");
-    const second=await scan(tab.id,id);
+    const second=await scan(tab.id);
     if(!PeruziniIdentity.targetMatches(second.resolved,id)||second.resolved.identity.frameId!==id.frameId)throw Error("Alvo mudou durante a leitura.");
-    const candidate=second.reports.find(r=>r.frameId===id.frameId)?.report.candidates[0];
+    const verified=second.resolved.identity;
+    if(verified.frameName!==id.frameName)throw Error("Vínculo do iframe mudou.");
+    const snapshots=await chrome.scripting.executeScript({target:{tabId:tab.id,frameIds:[id.frameId]},func:(target)=>globalThis.PeruziniDetector.inspectDocument(document,target),args:[verified]});
+    const candidate=snapshots[0]?.result?.candidates?.[0];
+    const third=await scan(tab.id);
+    if(!PeruziniIdentity.targetMatches(third.resolved,verified)||third.resolved.identity.frameId!==verified.frameId||third.resolved.identity.frameName!==verified.frameName)throw Error("Alvo mudou após leitura.");
+    if(candidate && !candidate.characterIds.length && verified.frameName)candidate.characterIds=[verified.characterId];
     if(!Array.isArray(candidate?.fields))throw Error("Campos indisponíveis.");
     const data=PeruziniExporter.assemble(candidate,second.resolved);
     if(mode==="export"){
