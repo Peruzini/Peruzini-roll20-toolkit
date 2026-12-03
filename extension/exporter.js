@@ -16,13 +16,14 @@ function assemble(snapshot, resolved) {
     biography:["backstory","other_proficiencies","other_traits","allies_and_organizations","treasure","age","height","weight","eyes","skin","hair"],
     notes:["equipment","features_and_traits"]
   };
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
   const scalar=Object.create(null), conflicts=[];
   const fields=Array.isArray(snapshot.fields)?snapshot.fields:[];
   for(const f of fields){
     if(f.section||!/^attr_[a-z0-9_]+$/i.test(f.name))continue;
     const k=f.name.slice(5);
     if(!Object.values(mapping).some(keys=>keys.includes(k)))continue;
-    if(Object.hasOwn(scalar,k)&&scalar[k]!==f.value){if(!conflicts.includes(k))conflicts.push(k);continue;}
+    if(Object.hasOwn(scalar,k)&&!same(scalar[k],f.value)){if(!conflicts.includes(k))conflicts.push(k);continue;}
     scalar[k]=f.value;
   }
   const sections={};
@@ -32,12 +33,12 @@ function assemble(snapshot, resolved) {
   const rowConflicts=[];
   for(const f of fields){
     const m=/^spell-(cantrip|[1-9])$/.exec(f.section||"");
-    const group=m?"spells":sectionMap[f.section];
+    const group=m?"spells":Object.hasOwn(sectionMap,f.section)?sectionMap[f.section]:null;
     if(!group||!f.rowId||!/^[-A-Za-z0-9_]+$/.test(f.rowId)||!/^attr_[a-z0-9_]+$/i.test(f.name))continue;
     const key=f.section+":"+f.rowId;
     const row=groups[group].get(key)||{rowId:f.rowId,sourceSection:f.section,fields:Object.create(null),conflicts:[]};
     const name=f.name.slice(5);
-    if(Object.hasOwn(row.fields,name)&&row.fields[name]!==f.value){row.fields[name]=null;if(!row.conflicts.includes(name)){row.conflicts.push(name);rowConflicts.push(key+":"+name);}}
+    if(Object.hasOwn(row.fields,name)&&!same(row.fields[name],f.value)){row.fields[name]=null;if(!row.conflicts.includes(name)){row.conflicts.push(name);rowConflicts.push(key+":"+name);}}
     else if(!row.conflicts.includes(name))row.fields[name]=f.value;
     groups[group].set(key,row);
   }
