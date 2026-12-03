@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Peruzini Roll20 Toolkit",
-  "version": "0.3.0",
-  "description": "Identificação e exportação local somente leitura para fichas Roll20.",
+  "version": "0.4.0",
+  "description": "Exportação e simulação de importação local, somente leitura.",
   "permissions": [
     "activeTab",
     "scripting"
