@@ -43,9 +43,10 @@ async function run(mode) {
       const file=fileInput.files[0];
       if(!file||file.size>1048576)throw Error("Selecione um JSON de até 1 MiB.");
       const patch=JSON.parse(await file.text());
-      const plan=PeruziniImporter.plan(data,patch);
-      const labels={fill:"Preencher (simulação)",unchanged:"Já presente",preserve:"Preservar",blocked:"Bloqueado",duplicate:"Duplicado"};
+      const plan=patch?.schemaVersion==="0.5.0"?PeruziniInventory.planInventory(data,patch):PeruziniImporter.plan(data,patch);
+      const labels={fill:"Preencher (simulação)",unchanged:"Já presente",preserve:"Preservar",blocked:"Bloqueado",duplicate:"Duplicado",review:"Revisar saldo"};
       preview.textContent=Object.entries(plan.summary).map(([k,v])=>labels[k]+": "+v).join("\n")+"\n\n"+plan.operations.map(o=>labels[o.status]+" | "+o.path+"\nAtual: "+JSON.stringify(o.before)+"\nProposto: "+JSON.stringify(o.after)+"\n"+o.reason).join("\n\n");
+      if(plan.weight)preview.textContent+="\n\nPeso conhecido dos itens únicos solicitados: "+plan.weight.knownRequestedWeightLb+" lb\nItens sem peso informado: "+plan.weight.unknownRequestedWeightItems+"\nAtaques observados: "+plan.attackPolicy.observedRows+" (preservados; nenhum comando de escrita)";
       preview.hidden=false;
       output.textContent+="\nSimulação concluída. Nenhuma alteração aplicada.";
     }
