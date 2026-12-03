@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Peruzini Roll20 Toolkit",
-  "version": "0.4.0",
-  "description": "Exportação e simulação de importação local, somente leitura.",
+  "version": "0.5.0",
+  "description": "Diagnóstico, exportação e simulação local de inventário.",
   "permissions": [
     "activeTab",
     "scripting"
