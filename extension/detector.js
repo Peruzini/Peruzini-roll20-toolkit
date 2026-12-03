@@ -10,7 +10,7 @@
       return {status:"classic-candidate", reason:"Estrutura compatível; versão ainda não homologada."};
     return {status:"unknown", reason:"Evidência estrutural insuficiente.", missing};
   }
-  function inspectDocument(doc) {
+  function inspectDocument(doc, expected = null) {
     const visible = el => !!(el && el.getClientRects().length && doc.defaultView.getComputedStyle(el).visibility !== "hidden");
     const unique = values => [...new Set(values.map(v => String(v || "").trim()).filter(Boolean))];
     const attrs = (nodes, names) => unique(nodes.flatMap(node => names.map(name => node?.getAttribute(name))));
@@ -27,6 +27,7 @@
     const dualMarker = !!doc.querySelector('[data-dual-sheets="true"]');
     const modernMarker = !!doc.querySelector('[data-sheet-version="2024"]');
     const candidates = [];
+    const candidateRoots = [];
     for (const [container, fields] of groups) {
       const classification = classify({names:fields.map(el=>el.name)});
       if (classification.status !== "classic-candidate") continue;
@@ -36,10 +37,39 @@
       const versionOwner = container.closest("[data-sheet-version]");
       const version = versionOwner?.getAttribute("data-sheet-version") || null;
       candidates.push({characterIds,characterNames,version});
+      candidateRoots.push(container);
     }
     // Only explicit identifiers on the current document root; never chat links or journal options.
     const campaignIds = attrs([doc.documentElement,doc.body],["data-gameid","data-game-id","data-campaignid","data-campaign-id"]);
     const campaignName = /\s*[|–-]\s*Roll20\s*$/i.test(doc.title) ? doc.title.replace(/\s*[|–-]\s*Roll20\s*$/i,"").trim() : null;
+    if (expected && candidates.length===1) {
+      const c=candidates[0];
+      if(c.characterIds.length===1 && c.characterIds[0]===expected.characterId && c.characterNames.length===1 && c.characterNames[0]===expected.characterName) {
+        const root=candidateRoots[0];
+        c.fields=Array.from(root.querySelectorAll("input[name],select[name],textarea[name]")).flatMap(el=>{
+          const owner=el.closest(".charsheet")||el.closest("[data-characterid], [data-character-id]")||el.closest("form");
+          if(owner!==root || /^(password|file|button|submit|reset|image)$/i.test(el.type))return [];
+          let name=el.name, section=null, rowId=null;
+          if(!/^attr_/i.test(name))return [];
+          const qualified=/^attr_repeating_(spell-(?:cantrip|[1-9])|attack|inventory|traits|proficiencies|resource)_([-A-Za-z0-9]+)_([A-Za-z0-9_]+)$/.exec(name);
+          if(qualified){[,section,rowId]=qualified;name="attr_"+qualified[3];}
+          else {
+            const row=el.closest("[data-reprowid], [data-rep-row-id], .repitem");
+            const rep=el.closest("[data-groupname], fieldset[class*='repeating_'], .repcontainer");
+            if(row||rep){
+              if(!row||!rep||!root.contains(row)||!root.contains(rep))return [];
+              rowId=row.getAttribute("data-reprowid")||row.getAttribute("data-rep-row-id");
+              const group=rep.getAttribute("data-groupname")||Array.from(rep.classList).find(s=>s.startsWith("repeating_"));
+              section=group?.replace(/^repeating_/,"");
+              if(!rowId||!section)return [];
+            }
+          }
+          if(el.type==="radio"&&!el.checked)return [];
+          const value=el.type==="checkbox"?{checked:el.checked,value:el.value}:el.multiple?Array.from(el.selectedOptions,o=>o.value):el.value;
+          return [{name,section,rowId,value}];
+        });
+      }
+    }
     return {candidateCount:candidates.length,candidates,campaignIds,campaignName,classicCampaignMarker:classicMarker,dualMarker,modernMarker};
   }
   const api = {classify, inspectDocument};
