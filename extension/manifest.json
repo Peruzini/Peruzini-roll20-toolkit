@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Peruzini Roll20 Toolkit",
+  "version": "0.1.0",
+  "description": "Diagnóstico local e somente leitura para fichas Roll20.",
+  "permissions": [
+    "activeTab",
+    "scripting"
+  ],
+  "action": {
+    "default_popup": "popup.html"
+  }
+}
