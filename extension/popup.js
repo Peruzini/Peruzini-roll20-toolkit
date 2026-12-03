@@ -11,12 +11,16 @@ button.addEventListener("click", async () => {
     const target = {tabId:tab.id, allFrames:true};
     await chrome.scripting.executeScript({target,files:["detector.js"]});
     const frames = await chrome.scripting.executeScript({target,func:() => globalThis.PeruziniDetector.inspectDocument(document)});
-    const reports = frames.map(f => f.result).filter(Boolean);
-    const count = reports.reduce((sum,r)=>sum+r.candidateCount,0);
-    const classic = reports.some(r=>r.classicCampaignMarker);
-    const conflict = reports.some(r=>r.dualMarker||r.modernMarker);
-    const status = count===1&&!conflict ? "Candidata a D&D 5e Classic (não homologada)" : "Ficha desconhecida ou ambígua";
-    output.textContent = [status,"Candidatas: "+count,"Marcador Classic na campanha: "+(classic?"sim":"não detectado"),"Marcadores alternativos: "+(conflict?"sim":"não detectados"),"Nenhuma alteração realizada."].join("\n");
+    const reports = frames.filter(f=>f.result).map(f=>({frameId:f.frameId,report:f.result}));
+    const resolved = PeruziniIdentity.resolve(reports);
+    const id = resolved.identity;
+    output.textContent = [
+      resolved.status==="identified-candidate"?"Identidade candidata localizada":"Identidade não confirmada",
+      "Campanha: "+(resolved.campaignName||"não detectada"),
+      "Candidatas: "+(resolved.candidateCount??"indisponível"),
+      ...(id?["ID campanha: "+id.campaignId,"Personagem: "+id.characterName,"ID personagem: "+id.characterId,"Frame: "+id.frameId,"Ficha: Classic candidata"]:[]),
+      resolved.reason,"Escrita bloqueada nesta versão."
+    ].join("\n");
   } catch (err) { output.textContent = "Diagnóstico indisponível: "+err.message; }
   finally {button.disabled=false;}
 });
