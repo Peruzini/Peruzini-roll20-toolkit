@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Peruzini Roll20 Toolkit",
-  "version": "0.6.0",
-  "description": "Diagnóstico, exportação e simulação local de inventário e magias.",
+  "version": "0.7.0",
+  "description": "Diagnóstico, exportação e simulação local de fichas.",
   "permissions": [
     "activeTab",
     "scripting"
