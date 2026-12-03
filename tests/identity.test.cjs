@@ -1,0 +1,12 @@
+const test=require("node:test");
+const assert=require("node:assert/strict");
+const {resolve,targetMatches}=require("../extension/identity.js");
+const fixture=(over={})=>[{frameId:0,report:{campaignIds:["game-test"],campaignName:"Synthetic campaign",classicCampaignMarker:true,candidates:[{characterIds:["char-test"],characterNames:["Synthetic hero"],version:"2014"}],...over}}];
+test("unique explicit identifiers",()=>assert.ok((()=>resolve(fixture()).status==="identified-candidate")()));
+test("missing campaign ID",()=>assert.ok((()=>resolve(fixture({campaignIds:[]})).status==="unknown")()));
+test("multiple character roots",()=>assert.ok((()=>resolve(fixture({candidates:[...fixture()[0].report.candidates,...fixture()[0].report.candidates]})).status==="unknown")()));
+test("name only cannot identify",()=>assert.ok((()=>resolve(fixture({candidates:[{characterNames:["Synthetic hero"],version:"2014"}]})).status==="unknown")()));
+test("modern conflict",()=>assert.ok((()=>resolve(fixture({modernMarker:true})).status==="unknown")()));
+test("target mismatch",()=>assert.ok((()=>!targetMatches(resolve(fixture()),{campaignId:"game-test",characterId:"other"}))()));
+test("write remains blocked",()=>assert.ok((()=>resolve(fixture()).writeAllowed===false)()));
+test("target match",()=>assert.ok((()=>targetMatches(resolve(fixture()),{campaignId:"game-test",characterId:"char-test"}))()));
