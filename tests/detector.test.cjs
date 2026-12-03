@@ -1,0 +1,10 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {classify} = require("../extension/detector.js");
+const names = ["attr_character_name","attr_strength","attr_dexterity","attr_constitution","attr_intelligence","attr_wisdom","attr_charisma","attr_ac"];
+test("estrutura candidata, sem confirmar versão",()=>assert.equal(classify({names}).status,"classic-candidate"));
+test("campanha Classic sem ficha aberta não basta",()=>assert.equal(classify({names:[],classicMarker:true}).status,"unknown"));
+test("campo ausente impede classificação",()=>assert.equal(classify({names:names.slice(1)}).status,"unknown"));
+test("marcador moderno bloqueia candidato",()=>assert.equal(classify({names,modernMarker:true}).status,"unknown"));
+test("campanha com múltiplas versões permanece ambígua",()=>assert.equal(classify({names,classicMarker:true,dualMarker:true}).status,"unknown"));
+test("nomes duplicados não substituem evidência",()=>assert.equal(classify({names:Array(8).fill(names[0])}).status,"unknown"));
