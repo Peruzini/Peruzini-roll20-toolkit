@@ -14,10 +14,13 @@
     const visible = el => !!(el && el.getClientRects().length && doc.defaultView.getComputedStyle(el).visibility !== "hidden");
     const unique = values => [...new Set(values.map(v => String(v || "").trim()).filter(Boolean))];
     const attrs = (nodes, names) => unique(nodes.flatMap(node => names.map(name => node?.getAttribute(name))));
-    const inputs = Array.from(doc.querySelectorAll("input[name], select[name], textarea[name]")).filter(visible);
+    const controls = Array.from(doc.querySelectorAll("input[name], select[name], textarea[name]"));
+    const inputs = controls.filter(visible);
+    const ownerOf = el => el.closest(".charsheet") || el.closest("[data-characterid], [data-character-id]") || el.closest("form");
+    const frameName = String(doc.defaultView.name || "");
     const groups = new Map();
     for (const el of inputs) {
-      const container = el.closest(".charsheet") || el.closest("[data-characterid], [data-character-id]") || el.closest("form");
+      const container = ownerOf(el);
       if (!container) continue;
       if (!groups.has(container)) groups.set(container, []);
       groups.get(container).push(el);
@@ -39,10 +42,11 @@
     });
     const frameEvidence=Array.from(doc.querySelectorAll('iframe')).filter(visible).map(f=>({attributeNames:metadataNames(f),ancestorAttributeNames:[...new Set([f.parentElement,f.parentElement?.parentElement,f.closest('.ui-dialog')].flatMap(metadataNames))],dialog:!!f.closest('.ui-dialog')}));
     for (const [container, fields] of groups) {
-      const classification = classify({names:fields.map(el=>el.name)});
-      const names=new Set(fields.map(el=>el.name));
+      // Only a visible named sheet root qualifies; hidden attribute controls can establish its structure.
+      const names=new Set(controls.filter(el=>ownerOf(el)===container).map(el=>el.name));
+      const classification = classify({names:[...names]});
       if(keys.some(k=>names.has(k)))structuralGroups.push({root:container.matches('.charsheet')?'charsheet':container.matches('[data-characterid], [data-character-id]')?'character-id-container':'form',present:keys.filter(k=>names.has(k)),missing:keys.filter(k=>!names.has(k)),characterIdMarker:!!container.closest('[data-characterid], [data-character-id]'),versionMarker:!!container.closest('[data-sheet-version]')});
-      if (classification.status !== "classic-candidate") continue;
+      if (classification.status !== "classic-candidate" || !fields.some(el=>el.name==="attr_character_name") || !fields.some(el=>el.name==="attr_ac")) continue;
       const idOwner = container.closest("[data-characterid], [data-character-id]");
       const characterIds = attrs([container,idOwner],["data-characterid","data-character-id"]);
       const characterNames = unique(fields.filter(el=>el.name==="attr_character_name").map(el=>el.value));
@@ -51,12 +55,20 @@
       candidates.push({characterIds,characterNames,version});
       candidateRoots.push(container);
     }
+    const frameBindings=Array.from(doc.querySelectorAll("iframe")).filter(visible).flatMap(f=>{
+      const name=f.getAttribute("name");
+      const marker=f.closest("[data-characterid], [data-character-id]");
+      if(!name||!marker||!f.closest(".ui-dialog"))return [];
+      return [{name,characterIds:attrs([f,marker],["data-characterid","data-character-id"])}];
+    });
     // Only explicit identifiers on the current document root; never chat links or journal options.
     const campaignIds = attrs([doc.documentElement,doc.body],["data-gameid","data-game-id","data-campaignid","data-campaign-id"]);
     const campaignName = /\s*[|–-]\s*Roll20\s*$/i.test(doc.title) ? doc.title.replace(/\s*[|–-]\s*Roll20\s*$/i,"").trim() : null;
     if (expected && candidates.length===1) {
       const c=candidates[0];
-      if(c.characterIds.length===1 && c.characterIds[0]===expected.characterId && c.characterNames.length===1 && c.characterNames[0]===expected.characterName) {
+      const direct = c.characterIds.length===1 && c.characterIds[0]===expected.characterId;
+      const linked = c.characterIds.length===0 && !!expected.frameName && frameName===expected.frameName;
+      if((direct||linked) && c.characterNames.length===1 && c.characterNames[0]===expected.characterName) {
         const root=candidateRoots[0];
         c.fields=Array.from(root.querySelectorAll("input[name],select[name],textarea[name]")).flatMap(el=>{
           const owner=el.closest(".charsheet")||el.closest("[data-characterid], [data-character-id]")||el.closest("form");
@@ -82,7 +94,7 @@
         });
       }
     }
-    return {candidateCount:candidates.length,candidates,campaignIds,campaignName,classicCampaignMarker:classicMarker,dualMarker,modernMarker,diagnostics:{structuralGroups,campaignIdCount:campaignIds.length,sheetRoots,frameEvidence,idQueryKeys,documentAttributeNames:[...new Set([doc.body,doc.documentElement].flatMap(metadataNames))]}};
+    return {candidateCount:candidates.length,candidates,frameName,frameBindings,campaignIds,campaignName,classicCampaignMarker:classicMarker,dualMarker,modernMarker,diagnostics:{structuralGroups,campaignIdCount:campaignIds.length,frameBindingCount:frameBindings.length,frameNamePresent:!!frameName,sheetRoots,frameEvidence,idQueryKeys,documentAttributeNames:[...new Set([doc.body,doc.documentElement].flatMap(metadataNames))]}};
   }
   const api = {classify, inspectDocument};
   if (typeof module !== "undefined" && module.exports) module.exports = api;
