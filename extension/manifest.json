@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Peruzini Roll20 Toolkit",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Diagnóstico, exportação e simulação local de fichas.",
   "permissions": [
     "activeTab",
