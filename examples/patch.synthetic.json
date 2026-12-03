@@ -1,0 +1,37 @@
+{
+  "schemaVersion": "0.4.0",
+  "target": {
+    "campaignId": "game-test",
+    "characterId": "char-test"
+  },
+  "sections": {
+    "personality": {
+      "personality_traits": "Synthetic trait",
+      "ideals": "Synthetic ideal"
+    },
+    "biography": {
+      "backstory": "Synthetic story"
+    }
+  },
+  "repeated": {
+    "equipment": [
+      {
+        "sourceSection": "inventory",
+        "fields": {
+          "itemname": "Rapier",
+          "itemcount": "1",
+          "itemweight": "2"
+        }
+      }
+    ],
+    "spells": [
+      {
+        "sourceSection": "spell-cantrip",
+        "fields": {
+          "spellname": "Synthetic spell",
+          "spelldescription": "Synthetic description"
+        }
+      }
+    ]
+  }
+}
