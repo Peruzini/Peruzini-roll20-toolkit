@@ -29,6 +29,15 @@
     const candidates = [];
     const candidateRoots = [];
     const structuralGroups = [];
+    const metadataNames = el => el ? Array.from(el.attributes).map(a=>a.name).filter(n=>/^(?:id|class|name|data-.*(?:game|campaign|character|sheet|id).*)$/i.test(n)).sort() : [];
+    const url = new URL(doc.URL);
+    const idQueryKeys = [...new Set([...url.searchParams.keys()].filter(k=>/^(?:game|campaign|character)(?:_?id)?$/i.test(k)))];
+    const sheetRoots = Array.from(doc.querySelectorAll('.charsheet')).map(root=>{
+      const controls=Array.from(root.querySelectorAll('input[name],select[name],textarea[name]'));
+      const names=unique(controls.map(e=>e.name).filter(n=>/^attr_(?:strength|dexterity|constitution|intelligence|wisdom|charisma|str_|dex_|con_|int_|wis_|cha_|character_name|ac$|personality|ideals|bonds|flaws|backstory|gp$|spellcasting|spell_save|spell_attack)/i.test(n)&&!n.startsWith('attr_repeating_'))).sort();
+      return {controlCount:controls.length,visibleCount:controls.filter(visible).length,fieldNames:names.slice(0,100),rootAttributeNames:metadataNames(root),ancestorAttributeNames:[...new Set([root.parentElement,root.parentElement?.parentElement,doc.body,doc.documentElement].flatMap(metadataNames))]};
+    });
+    const frameEvidence=Array.from(doc.querySelectorAll('iframe')).filter(visible).map(f=>({attributeNames:metadataNames(f),ancestorAttributeNames:[...new Set([f.parentElement,f.parentElement?.parentElement,f.closest('.ui-dialog')].flatMap(metadataNames))],dialog:!!f.closest('.ui-dialog')}));
     for (const [container, fields] of groups) {
       const classification = classify({names:fields.map(el=>el.name)});
       const names=new Set(fields.map(el=>el.name));
@@ -73,7 +82,7 @@
         });
       }
     }
-    return {candidateCount:candidates.length,candidates,campaignIds,campaignName,classicCampaignMarker:classicMarker,dualMarker,modernMarker,diagnostics:{structuralGroups,campaignIdCount:campaignIds.length}};
+    return {candidateCount:candidates.length,candidates,campaignIds,campaignName,classicCampaignMarker:classicMarker,dualMarker,modernMarker,diagnostics:{structuralGroups,campaignIdCount:campaignIds.length,sheetRoots,frameEvidence,idQueryKeys,documentAttributeNames:[...new Set([doc.body,doc.documentElement].flatMap(metadataNames))]}};
   }
   const api = {classify, inspectDocument};
   if (typeof module !== "undefined" && module.exports) module.exports = api;
