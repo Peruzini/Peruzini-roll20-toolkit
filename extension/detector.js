@@ -39,7 +39,7 @@
     }
     // Only explicit identifiers on the current document root; never chat links or journal options.
     const campaignIds = attrs([doc.documentElement,doc.body],["data-gameid","data-game-id","data-campaignid","data-campaign-id"]);
-    const campaignName = /\\s*[|–-]\\s*Roll20\\s*$/i.test(doc.title) ? doc.title.replace(/\\s*[|–-]\\s*Roll20\\s*$/i,"").trim() : null;
+    const campaignName = /\s*[|–-]\s*Roll20\s*$/i.test(doc.title) ? doc.title.replace(/\s*[|–-]\s*Roll20\s*$/i,"").trim() : null;
     return {candidateCount:candidates.length,candidates,campaignIds,campaignName,classicCampaignMarker:classicMarker,dualMarker,modernMarker};
   }
   const api = {classify, inspectDocument};
