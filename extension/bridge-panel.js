@@ -1,0 +1,20 @@
+"use strict";
+(()=>{
+ const $=id=>document.getElementById(id);
+ const status=$("bridgeStatus"),code=$("bridgeCode"),pair=$("bridgePair"),refresh=$("bridgeRefresh"),disconnect=$("bridgeDisconnect");
+ const origin=globalThis.PeruziniBridgeOrigin;
+ const labels={unpaired:"Sem pareamento.",paired:"Pareado.",connected:"Conectado — heartbeat confirmado.",offline:"Sem comunicação; credencial preservada.",expired:"Credencial expirada. Gere novo código.",authentication_required:"Sessão ou credencial rejeitada. Abra o Site privado e autentique-se; confira a revogação.",permission_required:"Autorize somente o Site privado.",invalid_code:"Código inválido.",error:"Não foi possível concluir a operação."};
+ function render(result){status.textContent=(labels[result?.state]||"Resposta indisponível.")+(result?.httpStatus?" (HTTP "+result.httpStatus+")":"");}
+ async function run(fn){for(const b of [pair,refresh,disconnect])b.disabled=true;try{render(await fn());}catch{render({state:"error"});}finally{for(const b of [pair,refresh,disconnect])b.disabled=false;}}
+ pair.addEventListener("click",()=>run(async()=>{
+  const value=code.value.trim();code.value="";
+  if(!/^[0-9a-f]{64}$/.test(value))return {state:"invalid_code"};
+  const granted=await chrome.permissions.request({origins:[origin+"/*"]});
+  if(!granted)return {state:"permission_required"};
+  return chrome.runtime.sendMessage({action:"bridge_pair",code:value});
+ }));
+ refresh.addEventListener("click",()=>run(()=>chrome.runtime.sendMessage({action:"bridge_status"})));
+ disconnect.addEventListener("click",()=>run(()=>chrome.runtime.sendMessage({action:"bridge_disconnect"})));
+ $("bridgeSite").addEventListener("click",()=>chrome.tabs.create({url:origin+"/"}));
+ run(()=>chrome.runtime.sendMessage({action:"bridge_status"}));
+})();
