@@ -101,7 +101,7 @@ test('rejects arbitrary tool names and arguments', async () => {
   assert.equal(args.error.code, -32602);
 });
 
-test('read command is claimed once, rejects wrong target and is collected once by owner', async t=>{
+test('FIFO claims each command once, rejects wrong target and preserves owner-only result', async t=>{
  const env=environment(t);
  const {code}=await (await post(env,'issue',{}, {...identity,Origin:origin})).json();
  const {deviceId,token}=await (await post(env,'pair',{code})).json();
@@ -112,7 +112,7 @@ test('read command is claimed once, rejects wrong target and is collected once b
  await post(env,'heartbeat',{deviceId},auth);
  const queued=(await enqueue()).result.structuredContent;
  assert.equal(queued.status,'queued');
- assert.equal((await enqueue()).result.structuredContent.reason,'command_busy');
+ const second=(await enqueue()).result.structuredContent;assert.equal(second.status,'queued');assert.equal(second.position,2);
  assert.equal((await post(env,'command-poll',{deviceId},{Authorization:auth.Authorization})).status,401);
  assert.equal((await post(env,'command-poll',{deviceId},{...identity,Authorization:'Bearer '+'a'.repeat(64)})).status,401);
  const polls=await Promise.all([post(env,'command-poll',{deviceId},auth),post(env,'command-poll',{deviceId},auth)]);
@@ -125,13 +125,15 @@ test('read command is claimed once, rejects wrong target and is collected once b
  const result={version:command.version,requestId:command.requestId,target,status:'ok',error:null,data:{schemaVersion:'0.3.0',identity:target,coverage:{status:'partial'},sections:{},repeated:{}}};
  assert.equal((await post(env,'command-result',{deviceId,result:{...result,target:{...target,characterId:'other'}}},auth)).status,400);
  assert.equal((await post(env,'command-result',{deviceId,result},auth)).status,200);
- assert.equal((await post(env,'command-result',{deviceId,result},auth)).status,409);
+ assert.equal((await post(env,'command-result',{deviceId,result},auth)).status,200);
  assert.equal((await collect({})).result.isError,true);
  assert.deepEqual((await collect()).result.structuredContent.result,result);
- assert.equal((await collect()).result.structuredContent.status,'not_available');
+ assert.deepEqual((await collect()).result.structuredContent.result,result);
+ const next=(await (await post(env,'command-poll',{deviceId},auth)).json()).command;assert.equal(next.requestId,second.requestId);
+ const state=(await call('tools/call',{name:'status_conexao'},env)).result.structuredContent;assert.equal(state.fila.claimed,1);assert.equal(state.fila.retained,1);assert.equal(state.fila.consumer,'active');assert.ok(state.fila.lastResult);
 });
 
-test('generic native field edits require exact target, expected values and one collection', async t=>{
+test('generic native field edits require exact target, expected values and durable collection', async t=>{
  const env=environment(t);
  const {code}=await (await post(env,'issue',{}, {...identity,Origin:origin})).json();
  const {deviceId,token}=await (await post(env,'pair',{code})).json();
@@ -155,7 +157,7 @@ test('generic native field edits require exact target, expected values and one c
  const collect=name=>call('tools/call',{name,arguments:{requestId:queued.requestId}},env);
  assert.equal((await collect('obter_leitura_ficha')).result.structuredContent.status,'not_available');
  assert.deepEqual((await collect('obter_resultado_escrita')).result.structuredContent.result,result);
- assert.equal((await collect('obter_resultado_escrita')).result.structuredContent.status,'not_available');
+ assert.deepEqual((await collect('obter_resultado_escrita')).result.structuredContent.result,result);
 });
 
 test('generic row creation and deletion use bounded native row commands',async t=>{
@@ -175,4 +177,20 @@ test('generic row creation and deletion use bounded native row commands',async t
   assert.equal((await post(env,'command-result',{deviceId,result},auth)).status,200);
   assert.deepEqual((await call('tools/call',{name:'obter_resultado_escrita',arguments:{requestId:queued.requestId}},env)).result.structuredContent.result,result);
  }
+});
+
+test('authenticated long poll receives a new command during the same request',async t=>{
+ const env=environment(t),{code}=await(await post(env,'issue',{}, {...identity,Origin:origin})).json(),{deviceId,token}=await(await post(env,'pair',{code})).json();
+ const auth={...identity,Authorization:'Bearer '+token},target={campaignId:'fixture-game',characterId:'fixture-character'};
+ await post(env,'heartbeat',{deviceId},auth);
+ assert.equal((await post(env,'command-poll',{deviceId,waitMs:8000},auth)).status,400);
+ const waiting=post(env,'command-poll',{deviceId,waitMs:2500},auth);
+ await new Promise(resolve=>setTimeout(resolve,150));
+ const queued=(await call('tools/call',{name:'solicitar_leitura_ficha',arguments:target},env)).result.structuredContent;
+ const {command}=await(await waiting).json();assert.equal(command.requestId,queued.requestId);
+ const collected=call('tools/call',{name:'obter_leitura_ficha',arguments:{requestId:queued.requestId,waitMs:2000}},env);
+ await new Promise(resolve=>setTimeout(resolve,100));
+ const result={version:command.version,requestId:command.requestId,target,status:'error',error:'fixture_error',data:null};
+ assert.equal((await post(env,'command-result',{deviceId,result},auth)).status,200);
+ assert.deepEqual((await collected).result.structuredContent.result,result);
 });
