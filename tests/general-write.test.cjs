@@ -7,11 +7,11 @@ const cmd={...base,type:"edit_sheet_fields",edits};
 const create={action:"create",section:"spell-cantrip",rowId:null,anchorField:null,anchorValue:null},remove={action:"remove",section:"spell-cantrip",rowId:"fixture-new",anchorField:"spellname",anchorValue:"Fixture"};
 function setup(){
  const state={},tab={id:1,windowId:2,url:"https://app.roll20.net/editor/",active:true};
- let focused=null,focusRow=null,rows=[],enabled=true,attached=false,inputs=0;
+ let focused=null,focusRow=null,rows=[],enabled=true,attached=false,inputs=0,windowFocused=true,activations=0,failActivation=false;
  const values=new Map(edits.map(e=>[e.field,e.before]));
  const chromeApi={
   storage:{session:{async get(k){return {[k]:state[k]}},async set(v){Object.assign(state,v)},async remove(k){delete state[k]}}},
-  permissions:{contains:async()=>enabled},tabs:{query:async()=>[tab],get:async()=>tab},windows:{get:async()=>({focused:true})},
+  permissions:{contains:async()=>enabled},tabs:{query:async()=>[tab],get:async()=>tab,update:async(id,p)=>{assert.equal(id,1);tab.active=p.active;activations++;}},windows:{get:async()=>({focused:windowFocused}),update:async(id,p)=>{assert.equal(id,2);if(!failActivation)windowFocused=p.focused;activations++;}},
   scripting:{executeScript:async({func,args})=>{
    const [identity,e,mode,expected]=args;
    let result;
@@ -32,7 +32,7 @@ function setup(){
  };
  const reader={scan:async()=>({resolved:{identity:i}})};
  const writer=createWriter({chromeApi,reader,identity:{targetMatches:(r,t)=>r.identity.campaignId===t.campaignId&&r.identity.characterId===t.characterId},enabled:async()=>enabled,clock:()=>now});
- return {writer,values,inputs:()=>inputs,attached:()=>attached,deny:()=>enabled=false};
+ return {writer,values,inputs:()=>inputs,attached:()=>attached,deny:()=>enabled=false,blur:()=>{tab.active=false;windowFocused=false},activations:()=>activations,failActivation:()=>{failActivation=true;windowFocused=false}};
 }
 test("same typed contract covers inventory, spells, attributes and other sections",async()=>{
  const server=await import("../site/edit-contract.mjs");
@@ -62,3 +62,17 @@ test("generic repeating rows can be created or removed, native row result not pe
  assert.equal(s.inputs(),2);assert.equal(s.attached(),false);
 });
 test("permission loss and cancellation prevent input",async()=>{const s=setup();await s.writer.arm();s.deny();assert.equal((await s.writer.execute(cmd)).status,"error");assert.equal(s.inputs(),0);});
+
+test("only granted editor is activated when chat or another tab has focus",async()=>{
+ const s=setup();await s.writer.arm();s.blur();
+ const result=await s.writer.execute(cmd);
+ assert.equal(result.status,"ok");assert.equal(s.activations(),2);assert.equal(s.inputs(),3);
+});
+test("failure to regain focus reports exact stage and never types",async()=>{
+ const s=setup();await s.writer.arm();s.failActivation();
+ const result=await s.writer.execute(cmd);assert.equal(result.error,"precondition:activation:window_not_focused");assert.equal(s.inputs(),0);
+});
+test("preflight reports indexed exact field mismatch",async()=>{
+ const s=setup();await s.writer.arm();s.values.set("spellrange","different");
+ const result=await s.writer.execute(cmd);assert.equal(result.error,"preflight[1]:current_value_mismatch");assert.equal(s.inputs(),0);
+});
