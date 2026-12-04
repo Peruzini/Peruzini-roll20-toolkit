@@ -38,7 +38,14 @@
     const sheetRoots = Array.from(doc.querySelectorAll('.charsheet')).map(root=>{
       const controls=Array.from(root.querySelectorAll('input[name],select[name],textarea[name]'));
       const names=unique(controls.map(e=>e.name).filter(n=>/^attr_(?:strength|dexterity|constitution|intelligence|wisdom|charisma|str_|dex_|con_|int_|wis_|cha_|character_name|ac$|personality|ideals|bonds|flaws|backstory|gp$|spellcasting|spell_save|spell_attack)/i.test(n)&&!n.startsWith('attr_repeating_'))).sort();
-      return {controlCount:controls.length,visibleCount:controls.filter(visible).length,fieldNames:names.slice(0,100),rootAttributeNames:metadataNames(root),ancestorAttributeNames:[...new Set([root.parentElement,root.parentElement?.parentElement,doc.body,doc.documentElement].flatMap(metadataNames))]};
+      const equipped=controls.filter(e=>e.name==="attr_equipped" && e.closest("[data-reprowid], [data-rep-row-id], .repitem"));
+      const signatures=new Map();
+      for(const e of equipped){
+        const key=JSON.stringify({tag:e.tagName,type:e.type,visible:visible(e),checked:e.type==="checkbox"?e.checked:null,value:["0","1","on","off",""].includes(e.value)?e.value:"other"});
+        signatures.set(key,(signatures.get(key)||0)+1);
+      }
+      const repeatingGroups=unique(Array.from(root.querySelectorAll("[data-groupname],fieldset[class*='repeating_'],.repcontainer")).flatMap(e=>[e.getAttribute("data-groupname"),...Array.from(e.classList).filter(c=>c.startsWith("repeating_"))])).sort();
+      return {controlCount:controls.length,visibleCount:controls.filter(visible).length,fieldNames:names.slice(0,100),equippedSignatures:[...signatures].map(([k,count])=>({...JSON.parse(k),count})),narrativeFieldNames:unique(controls.map(e=>e.name).filter(n=>/^attr_.*(?:backstory|biograph|history|story|other_proficiencies|other_traits)/i.test(n))).sort(),repeatingGroups,rootAttributeNames:metadataNames(root),ancestorAttributeNames:[...new Set([root.parentElement,root.parentElement?.parentElement,doc.body,doc.documentElement].flatMap(metadataNames))]};
     });
     const frameEvidence=Array.from(doc.querySelectorAll('iframe')).filter(visible).map(f=>({attributeNames:metadataNames(f),ancestorAttributeNames:[...new Set([f.parentElement,f.parentElement?.parentElement,f.closest('.ui-dialog')].flatMap(metadataNames))],dialog:!!f.closest('.ui-dialog')}));
     for (const [container, fields] of groups) {
