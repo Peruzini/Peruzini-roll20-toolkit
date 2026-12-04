@@ -20,5 +20,13 @@ function validEdits(edits){
 function validCommand(c,now){
  return exact(c,["version","requestId","type","target","edits","issuedAt","expiresAt"])&&c.version===VERSION&&c.type===TYPE&&typeof c.requestId==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(c.requestId)&&exact(c.target,["campaignId","characterId"])&&id(c.target.campaignId)&&id(c.target.characterId)&&Number.isSafeInteger(c.issuedAt)&&Number.isSafeInteger(c.expiresAt)&&c.issuedAt<=now+5000&&c.expiresAt>now&&c.expiresAt>c.issuedAt&&c.expiresAt-c.issuedAt<=120000&&validEdits(c.edits);
 }
+function validRowAction(a){
+ return exact(a,["action","section","rowId","anchorField","anchorValue"])&&section(a.section)&&(
+  a.action==="create"&&a.rowId===null&&a.anchorField===null&&a.anchorValue===null||
+  a.action==="remove"&&id(a.rowId)&&field(a.anchorField)&&typeof a.anchorValue==="string"&&a.anchorValue.length>0&&a.anchorValue.length<=8192);
+}
+function validRowCommand(c,now){
+ return exact(c,["version","requestId","type","target","rowAction","issuedAt","expiresAt"])&&c.version===VERSION&&c.type==="manage_sheet_row"&&typeof c.requestId==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(c.requestId)&&exact(c.target,["campaignId","characterId"])&&id(c.target.campaignId)&&id(c.target.characterId)&&Number.isSafeInteger(c.issuedAt)&&Number.isSafeInteger(c.expiresAt)&&c.issuedAt<=now+5000&&c.expiresAt>now&&c.expiresAt>c.issuedAt&&c.expiresAt-c.issuedAt<=120000&&validRowAction(c.rowAction);
+}
 
-export {validEdits,validCommand};
+export {validEdits,validCommand,validRowAction,validRowCommand};
