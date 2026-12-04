@@ -34,13 +34,14 @@ async function call(method, params, env = {}, headers = identity) {
   return response.json();
 }
 
-test('discovers the protocol and exposes only read-only tools', async () => {
+test('discovers the protocol and exposes read-only tools and a single bounded write tool', async () => {
   const { result: discovery } = await call('server/discover');
   assert.deepEqual(discovery.supportedVersions, ['2026-07-28']);
   assert.deepEqual(discovery.capabilities, { tools: {} });
   const { result: { tools } } = await call('tools/list');
-  assert.deepEqual(tools.map(({ name }) => name), ['status_conexao','solicitar_leitura_ficha','obter_leitura_ficha']);
-  assert.ok(tools.every(t=>t.annotations.readOnlyHint===true));
+  assert.deepEqual(tools.map(({ name }) => name), ['status_conexao','solicitar_leitura_ficha','obter_leitura_ficha','solicitar_preenchimento_mochila','obter_resultado_escrita']);
+  assert.deepEqual(tools.filter(t=>t.annotations.readOnlyHint===false).map(t=>t.name),['solicitar_preenchimento_mochila']);
+  assert.ok(tools.every(t=>t.annotations.destructiveHint===false));
 });
 
 test('checks durable status without claiming a Chrome connection', async (t) => {
@@ -128,4 +129,30 @@ test('read command is claimed once, rejects wrong target and is collected once b
  assert.equal((await collect({})).result.isError,true);
  assert.deepEqual((await collect()).result.structuredContent.result,result);
  assert.equal((await collect()).result.structuredContent.status,'not_available');
+});
+
+test('write pilot requires exact target, only fixed result and one collection', async t=>{
+ const env=environment(t);
+ const {code}=await (await post(env,'issue',{}, {...identity,Origin:origin})).json();
+ const {deviceId,token}=await (await post(env,'pair',{code})).json();
+ const auth={...identity,Authorization:'Bearer '+token};
+ const target={campaignId:'fixture-game',characterId:'fixture-character'},rowId='fixture-backpack';
+ await post(env,'heartbeat',{deviceId},auth);
+ const enqueue=(args,headers=identity)=>call('tools/call',{name:'solicitar_preenchimento_mochila',arguments:args},env,headers);
+ assert.equal((await enqueue({...target,rowId,weight:10})).error.code,-32602);
+ assert.equal((await enqueue({...target,rowId},{})).result.isError,true);
+ const queued=(await enqueue({...target,rowId})).result.structuredContent;
+ assert.equal(queued.status,'queued');
+ const {command}=await (await post(env,'command-poll',{deviceId},auth)).json();
+ assert.equal(command.type,'fill_backpack_weight');assert.equal(command.rowId,rowId);
+ assert.equal((await (await post(env,'command-poll',{deviceId},auth)).json()).command,null);
+ const result={version:command.version,requestId:command.requestId,target,status:'ok',error:null,data:{rowId,itemName:'Mochila',before:'',after:'5',unit:'lb',stage:'dom_updated',persistenceConfirmed:false}};
+ for(const patch of [{after:'10'},{rowId:'wrong'},{persistenceConfirmed:true}]){
+  assert.equal((await post(env,'command-result',{deviceId,result:{...result,data:{...result.data,...patch}}},auth)).status,400);
+ }
+ assert.equal((await post(env,'command-result',{deviceId,result},auth)).status,200);
+ const collect=name=>call('tools/call',{name,arguments:{requestId:queued.requestId}},env);
+ assert.equal((await collect('obter_leitura_ficha')).result.structuredContent.status,'not_available');
+ assert.deepEqual((await collect('obter_resultado_escrita')).result.structuredContent.result,result);
+ assert.equal((await collect('obter_resultado_escrita')).result.structuredContent.status,'not_available');
 });
