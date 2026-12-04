@@ -115,7 +115,7 @@ async function handleMcp(request, env) {
     case 'tools/call': {
       const name = message.params?.name;
       if ([...commandTools,...writeTools].some(t=>t.name===name)) {
-        const args=message.params.arguments, collecting=['obter_leitura_ficha','obter_resultado_escrita'].includes(name), keys=name==='solicitar_leitura_ficha'?['campaignId','characterId']:name==='editar_campos_ficha'?['campaignId','characterId','edits']:name==='gerenciar_linhas_ficha'?['campaignId','characterId','rowAction']:Object.hasOwn(args??{},'waitMs')?['requestId','waitMs']:['requestId'];
+        const args=message.params.arguments, keys=name==='solicitar_leitura_ficha'?['campaignId','characterId']:name==='editar_campos_ficha'?['campaignId','characterId','edits']:name==='gerenciar_linhas_ficha'?['campaignId','characterId','rowAction']:Object.hasOwn(args??{},'waitMs')?['requestId','waitMs']:['requestId'];
         if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==keys.length||keys.some(k=>k==='waitMs'?(!Number.isSafeInteger(args[k])||args[k]<0||args[k]>8000):k==='edits'?!Array.isArray(args[k]):k==='rowAction'?(!args[k]||typeof args[k]!=='object'||Array.isArray(args[k])):typeof args[k]!=='string'))return error(-32602,'Argumentos inválidos');
         const owner=ownerForRequest(request,env);
         if(!owner)return result({isError:true,content:[{type:'text',text:'Acesso reservado ao proprietário autenticado.'}]});
