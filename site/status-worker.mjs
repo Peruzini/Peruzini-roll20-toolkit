@@ -40,26 +40,26 @@ const commandTools = [
 ];
 const writeTools = [
   {
-    name: 'solicitar_preenchimento_mochila',
-    description: 'Solicita uma única alteração explicitamente autorizada: preencher o peso vazio da Mochila com 5 lb, na linha e ficha exatas. Exige autorização local de uso único. Não repete uma escrita incerta.',
+    name: 'editar_campos_ficha',
+    description: 'Edita campos existentes de uma ficha aberta por identificação exata. Aceita lotes de campos simples ou repetidos: atributos, inventário, magias, ataques, características e narrativa. Exige sessão local de escrita habilitada e valor anterior conhecido. Não repete alterações incertas; não aceita scripts.',
     inputSchema: {
-      type: 'object',
-      properties: { campaignId: campaignIdSchema, characterId: campaignIdSchema, rowId: campaignIdSchema },
-      required: ['campaignId', 'characterId', 'rowId'],
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+      type:'object',
+      properties:{
+        campaignId:campaignIdSchema,characterId:campaignIdSchema,
+        edits:{type:'array',minItems:1,maxItems:20,items:{type:'object',properties:{
+          section:{type:['string','null'],description:'Seção repeating sem prefixo; null para campo simples'},
+          rowId:{type:['string','null'],description:'ID da linha repetida; null para campo simples'},
+          field:{type:'string',description:'Nome do atributo sem prefixo attr_'},
+          before:{type:['string','boolean']},after:{type:['string','boolean']}
+        },required:['section','rowId','field','before','after'],additionalProperties:false}}
+      },required:['campaignId','characterId','edits'],additionalProperties:false
+    },annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false},
   },
   {
-    name: 'obter_resultado_escrita',
-    description: 'Consulta resultado do piloto de escrita por requestId. Uma atualização DOM não prova persistência; confirme por nova leitura após reabrir a ficha.',
-    inputSchema: {
-      type: 'object',
-      properties: { requestId: { type: 'string', format: 'uuid' } },
-      required: ['requestId'],
-      additionalProperties: false,
-    },
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false },
+    name:'obter_resultado_escrita',
+    description:'Consulta o resultado da edição por requestId. Entrada nativa observada não equivale a persistência confirmada; leia novamente após reabrir a ficha.',
+    inputSchema:{type:'object',properties:{requestId:{type:'string',format:'uuid'}},required:['requestId'],additionalProperties:false},
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false},
   },
 ];
 const deviceOwner = 'owner';
@@ -105,19 +105,19 @@ async function handleMcp(request, env) {
     case 'tools/call': {
       const name = message.params?.name;
       if ([...commandTools,...writeTools].some(t=>t.name===name)) {
-        const args=message.params.arguments, keys=name==='solicitar_leitura_ficha'?['campaignId','characterId']:name==='solicitar_preenchimento_mochila'?['campaignId','characterId','rowId']:['requestId'];
-        if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==keys.length||keys.some(k=>typeof args[k]!=='string'))return error(-32602,'Argumentos inválidos');
+        const args=message.params.arguments, keys=name==='solicitar_leitura_ficha'?['campaignId','characterId']:name==='editar_campos_ficha'?['campaignId','characterId','edits']:['requestId'];
+        if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==keys.length||keys.some(k=>k==='edits'?!Array.isArray(args[k]):typeof args[k]!=='string'))return error(-32602,'Argumentos inválidos');
         const owner=ownerForRequest(request,env);
         if(!owner)return result({isError:true,content:[{type:'text',text:'Acesso reservado ao proprietário autenticado.'}]});
         try{
           const channel=createCommandChannel({store:createD1Store(env.DB)});
           let response;
           if(name==='solicitar_leitura_ficha')response=await channel.enqueue(owner,args);
-          else if(name==='solicitar_preenchimento_mochila')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},args.rowId);
-          else response=await channel.collect(owner,args.requestId,name==='obter_resultado_escrita'?'fill_backpack_weight':'read_open_sheet');
+          else if(name==='editar_campos_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},args.edits);
+          else response=await channel.collect(owner,args.requestId,name==='obter_resultado_escrita'?'edit_sheet_fields':'read_open_sheet');
           return result({content:[{type:'text',text:JSON.stringify(response)}],structuredContent:response});
         }catch(e){
-          const reason=['device_offline','command_busy','invalid_target','invalid_request_id'].includes(e.code)?e.code:'service_unavailable';
+          const reason=['device_offline','command_busy','invalid_target','invalid_request_id','invalid_edits'].includes(e.code)?e.code:'service_unavailable';
           return result({isError:true,content:[{type:'text',text:reason}],structuredContent:{status:'error',reason}});
         }
       }
