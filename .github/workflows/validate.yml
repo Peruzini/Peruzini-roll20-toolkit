@@ -35,5 +35,5 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --check extension/detector.js && node --check extension/identity.js && node --check extension/exporter.js && node --check extension/importer.js && node --check extension/inventory.js && node --check extension/spells.js && node --check extension/narrative.js && node --check extension/popup.js
+      - run: for file in extension/*.js; do node --check "$file" || exit 1; done
       - run: node --test tests/*.test.cjs
