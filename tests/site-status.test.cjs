@@ -194,3 +194,12 @@ test('authenticated long poll receives a new command during the same request',as
  assert.equal((await post(env,'command-result',{deviceId,result},auth)).status,200);
  assert.deepEqual((await collected).result.structuredContent.result,result);
 });
+
+test('consumer diagnostics are distinct from heartbeat and accept only bounded codes',async t=>{
+ const env=environment(t),{code}=await(await post(env,'issue',{}, {...identity,Origin:origin})).json(),{deviceId,token}=await(await post(env,'pair',{code})).json();
+ const auth={...identity,Authorization:'Bearer '+token};
+ assert.equal((await post(env,'heartbeat',{deviceId,consumer:{state:'poll_failed',httpStatus:503,secret:'fixture'}},auth)).status,400);
+ assert.equal((await post(env,'heartbeat',{deviceId,consumer:{state:'poll_failed',httpStatus:503}},auth)).status,200);
+ const status=(await call('tools/call',{name:'status_conexao'},env)).result.structuredContent;
+ assert.equal(status.extensao_chrome,'conectada');assert.equal(status.fila.consumer,'not_observed');assert.equal(status.fila.consumerReport.state,'poll_failed');assert.equal(status.fila.consumerReport.httpStatus,503);
+});
