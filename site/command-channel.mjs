@@ -24,7 +24,8 @@ export function pruneCommand(s,now){
    if(c.retainUntil>now)next.push(c);else changed=true;
   }else if(c.command.expiresAt<=now){
    changed=true;
-   next.push({...c,phase:c.phase==="queued"?"expired_unclaimed":"expired_claimed",retainUntil:now+RESULT_TTL,finishedAt:now});
+   const retainUntil=c.command.expiresAt+RESULT_TTL;
+   if(retainUntil>now)next.push({...c,phase:c.phase==="queued"?"expired_unclaimed":"expired_claimed",retainUntil,finishedAt:c.command.expiresAt});
   }else next.push(c);
  }
  if(!changed)return s;
