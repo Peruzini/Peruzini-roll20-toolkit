@@ -1,5 +1,6 @@
 "use strict";
 const scanButton=document.getElementById("scan"), exportButton=document.getElementById("export"), output=document.getElementById("result");
+const writeButton=document.getElementById("writeWeights");
 const importButton=document.getElementById("simulate"), fileInput=document.getElementById("patch"), preview=document.getElementById("preview");
 async function scan(tabId) {
   const target={tabId,allFrames:true};
@@ -32,7 +33,7 @@ function download(data) {
   setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 async function run(mode) {
-  scanButton.disabled=exportButton.disabled=importButton.disabled=fileInput.disabled=true;
+  scanButton.disabled=exportButton.disabled=importButton.disabled=writeButton.disabled=fileInput.disabled=true;
   preview.textContent="";
   preview.hidden=true;
   try {
@@ -63,11 +64,24 @@ async function run(mode) {
     if(mode==="export"){
       download(data);
       output.textContent+="\nDownload solicitado. Cobertura parcial; campos ausentes não são zeros.";
-    }else if(mode==="simulate"){
+    }else if(mode==="simulate"||mode==="writeWeights"){
       const file=fileInput.files[0];
       if(!file||file.size>1048576)throw Error("Selecione um JSON de até 1 MiB.");
       const patch=JSON.parse(await file.text());
       const plan=patch?.schemaVersion==="yi02-0.7.0"?PeruziniNarrative.planBundle(data,patch,{inventory:PeruziniInventory.planInventory,spells:PeruziniSpells.planSpells,narrative:PeruziniNarrative.planNarrative}):patch?.schemaVersion==="0.7.0"?PeruziniNarrative.planNarrative(data,patch):patch?.schemaVersion==="0.6.0"?PeruziniSpells.planSpells(data,patch):patch?.schemaVersion==="0.5.0"?PeruziniInventory.planInventory(data,patch):PeruziniImporter.plan(data,patch);
+      if(mode==="writeWeights"){
+        if(patch.schemaVersion!=="yi02-0.7.0")throw Error("Importação restrita ao pacote consolidado.");
+        const batch=PeruziniWriter.buildWeightBatch(data,plan);
+        if(!batch.length){output.textContent="Nenhum peso vazio elegível.";return;}
+        const check=await scan(tab.id);
+        if(!PeruziniIdentity.targetMatches(check.resolved,verified)||check.resolved.identity.frameId!==verified.frameId||check.resolved.identity.frameName!==verified.frameName)throw Error("Alvo mudou antes da escrita.");
+        await chrome.scripting.executeScript({target:{tabId:tab.id,frameIds:[verified.frameId]},files:["writer.js"]});
+        const applied=await chrome.scripting.executeScript({target:{tabId:tab.id,frameIds:[verified.frameId]},func:(identity,ops)=>globalThis.PeruziniWriter.applyWeightBatch(document,identity,ops),args:[verified,batch]});
+        preview.textContent=JSON.stringify(applied[0]?.result,null,2);
+        preview.hidden=false;
+        output.textContent="Escrita limitada aos pesos vazios; persistência ainda não confirmada. Nenhuma outra operação autorizada pelo adaptador.";
+        return;
+      }
       const labels={fill:"Preencher (simulação)",unchanged:"Já presente",preserve:"Preservar",blocked:"Bloqueado",duplicate:"Duplicado",review:"Revisão necessária"};
       preview.textContent=Object.entries(plan.summary).map(([k,v])=>labels[k]+": "+v).join("\n")+"\n\n"+plan.operations.map(o=>labels[o.status]+" | "+o.path+"\nAtual: "+JSON.stringify(o.before)+"\nProposto: "+JSON.stringify(o.after)+"\n"+o.reason).join("\n\n");
       if(plan.weight)preview.textContent+="\n\nPeso conhecido dos itens únicos solicitados: "+plan.weight.knownRequestedWeightLb+" lb\nItens sem peso informado: "+plan.weight.unknownRequestedWeightItems+"\nAtaques observados: "+plan.attackPolicy.observedRows+" (preservados; nenhum comando de escrita)";
@@ -77,10 +91,12 @@ async function run(mode) {
       output.textContent+="\nSimulação concluída. Nenhuma alteração aplicada.";
     }
   } catch(err){output.textContent="Operação indisponível: "+err.message;}
-  finally{scanButton.disabled=exportButton.disabled=importButton.disabled=fileInput.disabled=false;}
+  finally{scanButton.disabled=exportButton.disabled=importButton.disabled=writeButton.disabled=fileInput.disabled=false;}
 }
 scanButton.addEventListener("click",()=>run("scan"));
 exportButton.addEventListener("click",()=>run("export"));
 
 importButton.addEventListener("click",()=>run("simulate"));
 fileInput.addEventListener("change",()=>{preview.textContent="";preview.hidden=true;});
+
+writeButton.addEventListener("click",()=>run("writeWeights"));
