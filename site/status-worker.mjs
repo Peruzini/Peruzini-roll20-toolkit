@@ -56,6 +56,15 @@ const writeTools = [
     },annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false},
   },
   {
+    name:'gerenciar_linhas_ficha',
+    description:'Cria ou remove uma linha repetida em uma seção real da ficha aberta (magias, ataques, inventário, características, proficiências, recursos). Para criar, retorne o novo rowId e use editar_campos_ficha. Remoção exige rowId, campo de identificação e valor atual. Não repita em caso de resultado incerto.',
+    inputSchema:{type:'object',properties:{
+      campaignId:campaignIdSchema,characterId:campaignIdSchema,
+      rowAction:{type:'object',properties:{action:{type:'string',enum:['create','remove']},section:{type:'string'},rowId:{type:['string','null']},anchorField:{type:['string','null']},anchorValue:{type:['string','null']}},required:['action','section','rowId','anchorField','anchorValue'],additionalProperties:false}
+    },required:['campaignId','characterId','rowAction'],additionalProperties:false},
+    annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false},
+  },
+  {
     name:'obter_resultado_escrita',
     description:'Consulta o resultado da edição por requestId. Entrada nativa observada não equivale a persistência confirmada; leia novamente após reabrir a ficha.',
     inputSchema:{type:'object',properties:{requestId:{type:'string',format:'uuid'}},required:['requestId'],additionalProperties:false},
@@ -105,8 +114,8 @@ async function handleMcp(request, env) {
     case 'tools/call': {
       const name = message.params?.name;
       if ([...commandTools,...writeTools].some(t=>t.name===name)) {
-        const args=message.params.arguments, keys=name==='solicitar_leitura_ficha'?['campaignId','characterId']:name==='editar_campos_ficha'?['campaignId','characterId','edits']:['requestId'];
-        if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==keys.length||keys.some(k=>k==='edits'?!Array.isArray(args[k]):typeof args[k]!=='string'))return error(-32602,'Argumentos inválidos');
+        const args=message.params.arguments, keys=name==='solicitar_leitura_ficha'?['campaignId','characterId']:name==='editar_campos_ficha'?['campaignId','characterId','edits']:name==='gerenciar_linhas_ficha'?['campaignId','characterId','rowAction']:['requestId'];
+        if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==keys.length||keys.some(k=>k==='edits'?!Array.isArray(args[k]):k==='rowAction'?(!args[k]||typeof args[k]!=='object'||Array.isArray(args[k])):typeof args[k]!=='string'))return error(-32602,'Argumentos inválidos');
         const owner=ownerForRequest(request,env);
         if(!owner)return result({isError:true,content:[{type:'text',text:'Acesso reservado ao proprietário autenticado.'}]});
         try{
@@ -114,7 +123,8 @@ async function handleMcp(request, env) {
           let response;
           if(name==='solicitar_leitura_ficha')response=await channel.enqueue(owner,args);
           else if(name==='editar_campos_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},args.edits);
-          else response=await channel.collect(owner,args.requestId,name==='obter_resultado_escrita'?'edit_sheet_fields':'read_open_sheet');
+          else if(name==='gerenciar_linhas_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},null,args.rowAction);
+          else response=await channel.collect(owner,args.requestId,name==='obter_resultado_escrita'?'write':'read_open_sheet');
           return result({content:[{type:'text',text:JSON.stringify(response)}],structuredContent:response});
         }catch(e){
           const reason=['device_offline','command_busy','invalid_target','invalid_request_id','invalid_edits'].includes(e.code)?e.code:'service_unavailable';
