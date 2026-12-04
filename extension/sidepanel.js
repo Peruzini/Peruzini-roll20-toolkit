@@ -3,8 +3,15 @@ const $=id=>document.getElementById(id);
 const controls=["scan","export","simulate","patch"].map($),fileInput=$("patch"),output=$("result"),preview=$("preview"),summary=$("summary"),empty=$("empty");
 const session=PeruziniPanelSession.createSession();
 const labels={fill:"Campos vazios",unchanged:"Já presentes",preserve:"Preservar",blocked:"Bloqueados",duplicate:"Duplicados",review:"Revisar"};
-let busy=false;
-function clearPreview(){preview.hidden=true;preview.textContent="";summary.hidden=true;summary.replaceChildren();empty.hidden=false;}
+let busy=false,pilotBatch=[],pilotIdentity=null,pilotReady=null;
+const pilotRow=$("pilotRow"),pilotProbe=$("pilotProbe"),pilotApply=$("pilotApply"),pilotResult=$("pilotResult");
+function resetPilot(){pilotBatch=[];pilotIdentity=null;pilotReady=null;pilotRow.replaceChildren(new Option("Simule primeiro",""));pilotRow.disabled=pilotProbe.disabled=pilotApply.disabled=true;}
+function offerPilot(data,plan,id){resetPilot();if(!plan?.operations?.some(o=>o.module==="inventory"))return;pilotBatch=PeruziniWriter.buildWeightBatch(data,plan);pilotIdentity=id;if(!pilotBatch.length)return;pilotRow.replaceChildren(new Option("Selecione um equipamento",""),...pilotBatch.map((o,i)=>new Option(o.name+" — "+o.after+" lb",String(i))));pilotRow.disabled=false;pilotResult.textContent="Selecione apenas um item e verifique o campo.";}
+function selectedPilot(){return pilotRow.value!==""?pilotBatch[Number(pilotRow.value)]:null;}
+function sameTarget(a,b){return a&&b&&a.characterId===b.characterId&&a.campaignId===b.campaignId&&a.characterName===b.characterName&&a.frameId===b.frameId&&a.frameName===b.frameName;}
+async function runPilot(mode){if(busy)return;const op=selectedPilot(),ticket=session.current(),id=pilotIdentity;if(!op||!ticket||!id||(mode==="apply"&&pilotReady!==op))return;busy=true;controls.forEach(e=>e.disabled=true);pilotRow.disabled=pilotProbe.disabled=pilotApply.disabled=true;try{await assertCurrent(ticket);const fresh=await PeruziniPanelReader.scan(ticket.tabId);if(!sameTarget(fresh.resolved.identity,id))throw Error("Identidade mudou.");const snapshot=await PeruziniPanelReader.read(ticket.tabId,fresh,()=>assertCurrent(ticket));const selected=fileInput.files[0];if(!selected||selected.size>1048576)throw Error("Pacote indisponível.");const plan=PeruziniPanelReader.plan(snapshot,JSON.parse(await selected.text()));const batch=PeruziniWriter.buildWeightBatch(snapshot,plan);if(!batch.some(o=>JSON.stringify(o)===JSON.stringify(op)))throw Error("Campo já mudou ou não é mais elegível.");await assertCurrent(ticket);await chrome.scripting.executeScript({target:{tabId:ticket.tabId,frameIds:[id.frameId]},files:["pilot.js"]});await assertCurrent(ticket);const res=await chrome.scripting.executeScript({target:{tabId:ticket.tabId,frameIds:[id.frameId]},func:(id,op,mode)=>{try{return globalThis.PeruziniPilot.execute(document,id,op,mode)}catch(e){return {error:String(e.message||e)}}},args:[id,op,mode]});const outcome=res[0]?.result;if(!outcome||outcome.error)throw Error(outcome?.error||"Sem retorno do iframe.");await assertCurrent(ticket);pilotResult.textContent=JSON.stringify(outcome,null,2);pilotReady=mode==="probe"&&outcome.status==="ready"?op:null;if(mode==="apply"){pilotBatch=[];pilotRow.replaceChildren(new Option("Simule novamente",""));pilotIdentity=null;pilotResult.textContent+="\nReabra a ficha e exporte para confirmar a persistência.";}}catch(e){pilotReady=null;pilotResult.textContent="Piloto não confirmado: "+e.message;}finally{busy=false;controls.forEach(e=>e.disabled=false);pilotRow.disabled=!pilotBatch.length;pilotProbe.disabled=!selectedPilot();pilotApply.disabled=pilotReady!==selectedPilot()||!pilotReady;}}
+pilotRow.addEventListener("change",()=>{pilotReady=null;pilotProbe.disabled=!selectedPilot();pilotApply.disabled=true;});pilotProbe.addEventListener("click",()=>runPilot("probe"));pilotApply.addEventListener("click",()=>runPilot("apply"));
+function clearPreview(){resetPilot();preview.hidden=true;preview.textContent="";summary.hidden=true;summary.replaceChildren();empty.hidden=false;}
 function invalidate(){session.invalidate();clearPreview();output.textContent="Contexto alterado. Selecione novamente a ficha no editor.";fileInput.value="";}
 async function activeTab(){const tabs=await chrome.tabs.query({active:true,currentWindow:true});if(tabs.length!==1)throw Error("Guia ativa indisponível.");return tabs[0];}
 async function assertCurrent(ticket){session.assert(ticket,await activeTab());}
@@ -21,13 +28,13 @@ async function run(mode){
     const first=await PeruziniPanelReader.scan(ticket.tabId);
     await assertCurrent(ticket);
     const r=first.resolved,id=r.identity;
-    output.textContent=[id?"Identidade localizada":"Identidade não confirmada","Campanha: "+(r.campaignName||"indisponível"),"Candidatas: "+(r.candidateCount??"indisponível"),...(id?["Personagem: "+id.characterName,"ID campanha: "+id.campaignId,"ID personagem: "+id.characterId]:[]),r.reason,"Escrita bloqueada."].join("\n");
+    output.textContent=[id?"Identidade localizada":"Identidade não confirmada","Campanha: "+(r.campaignName||"indisponível"),"Candidatas: "+(r.candidateCount??"indisponível"),...(id?["Personagem: "+id.characterName,"ID campanha: "+id.campaignId,"ID personagem: "+id.characterId]:[]),r.reason,"Escrita restrita ao piloto."].join("\n");
     if(mode==="scan"){show(JSON.stringify(first.reports.map(({frameId,report:r})=>({frameId,candidateCount:r.candidateCount,...r.diagnostics})),null,2));return;}
     if(!id)throw Error("Identidade não confirmada.");
     if(mode==="simulate"&&(!selected||selected.size>1048576))throw Error("Selecione um JSON de até 1 MiB.");
     const data=await PeruziniPanelReader.read(ticket.tabId,first,()=>assertCurrent(ticket));
     if(mode==="export"){await assertCurrent(ticket);download(data);output.textContent+="\nExportação parcial solicitada.";return;}
-    if(mode==="simulate"){const patch=JSON.parse(await selected.text());await assertCurrent(ticket);const plan=PeruziniPanelReader.plan(data,patch);showPlan(plan);output.textContent+="\nSimulação concluída. Nenhuma alteração aplicada.";}
+    if(mode==="simulate"){const patch=JSON.parse(await selected.text());await assertCurrent(ticket);const plan=PeruziniPanelReader.plan(data,patch);showPlan(plan);offerPilot(data,plan,id);output.textContent+="\nSimulação concluída. Nenhuma alteração aplicada.";}
   }catch(err){if(!ticket||session.current()===ticket)output.textContent="Operação indisponível: "+err.message+"\nSe faltar acesso, clique no ícone da extensão na guia Roll20.";clearPreview();}
   finally{busy=false;controls.forEach(e=>e.disabled=false);}
 }
