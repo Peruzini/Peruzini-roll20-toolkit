@@ -6,3 +6,5 @@ await copyFile(new URL('status-worker.mjs', import.meta.url), new URL('index.js'
 for (const module of ['pairing-core.mjs', 'pairing-routes.mjs', 'pairing-d1.mjs', 'pairing-panel.mjs', 'command-channel.mjs', 'command-routes.mjs']) {
   await copyFile(new URL(module, import.meta.url), new URL(module, outputDirectory));
 }
+
+await copyFile(new URL('../extension/general-write.js', import.meta.url), new URL('general-write.cjs', outputDirectory));
