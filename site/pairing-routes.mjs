@@ -49,13 +49,13 @@ export function createPairingRoutes({pairing,ownerForRequest,deviceOwner,siteOri
    if(path==="/api/bridge/v1/heartbeat"){
     const args=await body(request),auth=request.headers.get("authorization")||"";
     const match=/^Bearer ([0-9a-f]{64})$/.exec(auth);
-    if(!match||!exact(args,["deviceId"]))return error("unauthorized",401);
-    return json(await pairing.heartbeat(deviceOwner,args.deviceId,match[1]));
+    if(!match||!(exact(args,["deviceId"])||exact(args,["deviceId","consumer"])))return error("unauthorized",401);
+    return json(await pairing.heartbeat(deviceOwner,args.deviceId,match[1],args.consumer??null));
    }
    return error("not_found",404);
   }catch(e){
    if(["invalid_pairing","unauthorized"].includes(e.code))return error("unauthorized",401);
-   if(e instanceof SyntaxError||e.message==="invalid_body")return error("invalid_body",400);
+   if(e instanceof SyntaxError||e.message==="invalid_body"||e.code==="invalid_consumer")return error("invalid_body",400);
    return error("service_unavailable",503);
   }
  };
