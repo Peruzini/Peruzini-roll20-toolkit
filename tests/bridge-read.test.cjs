@@ -17,12 +17,12 @@ test("remote reader requires explicit enable and exact identity",async()=>{
 test("rejects writes, extra keys and expired commands before access",async()=>{
  const s=setup();for(const c of [{...command,type:"write"},{...command,script:"x"},{...command,expiresAt:now}]){assert.equal(validCommand(c,now),false);await assert.rejects(()=>s.read(c));}assert.equal(s.reads(),0);
 });
-test("expiry and device binding remove stale queue data",async()=>{
+test("expiry preserves terminal metadata, while device revocation removes stale queue data",async()=>{
  const {pruneCommand}=await import("../site/command-channel.mjs");
  const state={device:{id:"a",expiresAt:now+120000},command:{deviceId:"a",phase:"queued",command}};
- assert.equal(pruneCommand(state,now).command,state.command);
- assert.equal(pruneCommand(state,now+60000).command,undefined);
- assert.equal(pruneCommand({...state,device:{id:"b",expiresAt:now+120000}},now).command,undefined);
+ assert.equal(pruneCommand(state,now).commands[0],state.command);
+ assert.equal(pruneCommand(state,now+60000).commands[0].phase,"expired_unclaimed");
+ assert.deepEqual(pruneCommand({...state,device:{id:"b",expiresAt:now+120000}},now).commands,[]);
  const complete={...state,command:{...state.command,phase:"completed",retainUntil:now+1000,result:{data:snapshot}}};
- assert.equal(pruneCommand(complete,now+1000).command,undefined);
+ assert.deepEqual(pruneCommand(complete,now+1000).commands,[]);
 });
