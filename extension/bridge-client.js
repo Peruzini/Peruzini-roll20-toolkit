@@ -1,14 +1,15 @@
 (function(root){
 "use strict";
 const secret=/^[0-9a-f]{64}$/,device=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-function createClient({origin,fetcher=fetch,clock=Date.now}){
+function createClient({origin,fetcher=fetch,clock=Date.now,credentials="omit"}){
  const url=new URL(origin);
  if(url.protocol!=="https:"||url.origin!==origin||url.username||url.password)throw Error("A origem HTTPS exata do Site é obrigatória.");
+ if(!["omit","include"].includes(credentials)||credentials==="include"&&!url.hostname.endsWith(".chatgpt.site"))throw Error("Transporte autenticado inválido.");
  // The origin must be pinned by deployment configuration and host permission.
  async function post(route,args,token){
   const headers={"Content-Type":"application/json","Accept":"application/json"};
   if(token)headers.Authorization="Bearer "+token;
-  const res=await fetcher(origin+"/api/bridge/v1/"+route,{method:"POST",headers,body:JSON.stringify(args),credentials:"omit",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10000)});
+  const res=await fetcher(origin+"/api/bridge/v1/"+route,{method:"POST",headers,body:JSON.stringify(args),credentials,redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10000)});
   if(!res.ok)throw Object.assign(Error("Ponte indisponível ("+res.status+")."),{status:res.status});
   if(!/^application\/json(?:;|$)/i.test(res.headers.get("content-type")||""))throw Error("Resposta da ponte inválida.");
   return res.json();
