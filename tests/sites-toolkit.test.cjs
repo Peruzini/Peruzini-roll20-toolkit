@@ -19,7 +19,7 @@ test("gateway rejection does not destroy credential",async()=>{
 });
 test("packaged main extension has exact optional origin, scripts and no origin in source manifest",()=>{
  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"r20-toolkit-"));try{const out=build(origin,path.join(temp,"toolkit"));const m=JSON.parse(fs.readFileSync(path.join(out,"manifest.json")));
- assert.equal(m.version,"0.9.2");assert.equal(m.minimum_chrome_version,"120");assert.ok(m.permissions.includes("storage")&&m.permissions.includes("alarms"));assert.ok(m.optional_host_permissions.includes(origin+"/*"));assert.ok(m.optional_host_permissions.includes("https://app.roll20.net/*"));assert.equal(m.optional_host_permissions.length,2);
+ assert.equal(m.version,"0.10.0");assert.equal(m.minimum_chrome_version,"120");assert.ok(m.permissions.includes("storage")&&m.permissions.includes("alarms")&&m.permissions.includes("debugger"));assert.ok(m.optional_host_permissions.includes(origin+"/*"));assert.ok(m.optional_host_permissions.includes("https://app.roll20.net/*"));assert.equal(m.optional_host_permissions.length,2);
  assert.match(fs.readFileSync(path.join(out,"service-worker.js"),"utf8"),/importScripts\("bridge-runtime\.js"\)/);assert.match(fs.readFileSync(path.join(out,"sidepanel.html"),"utf8"),/id="bridgePair"/);
  }finally{fs.rmSync(temp,{recursive:true,force:true});}
 });
