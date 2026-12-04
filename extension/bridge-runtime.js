@@ -1,16 +1,16 @@
 "use strict";
 // Loaded by the packaged service worker; never by a Roll20 content script.
-importScripts("bridge-config.js","bridge-client.js","bridge-agent.js","identity.js","exporter.js","panel-reader.js","bridge-read.js","bridge-write.js");
+importScripts("bridge-config.js","bridge-client.js","bridge-agent.js","identity.js","exporter.js","panel-reader.js","bridge-read.js","general-write.js");
 const BRIDGE_ORIGIN=globalThis.PeruziniBridgeOrigin;
 const bridgeClient=PeruziniBridgeClient.createClient({origin:BRIDGE_ORIGIN,credentials:"include"});
 const READ_KEY="peruziniRemoteReadEnabled";
 const enabled=async()=>(await chrome.storage.local.get(READ_KEY))[READ_KEY]===true;
 const readCommand=PeruziniBridgeRead.createReader({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity,enabled});
-const writeCommand=PeruziniBridgeWrite.createWriter({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity,enabled});
+const writeCommand=PeruziniGeneralWrite.createWriter({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity,enabled});
 const bridgeAgent=PeruziniBridgeAgent.createAgent({chromeApi:chrome,client:bridgeClient,onHeartbeat:async credential=>{
  const command=await bridgeClient.poll(credential);
  if(command===null)return;
- const result=await (command.type==="fill_backpack_weight"?writeCommand.execute(command):readCommand(command));
+ const result=await (command.type==="edit_sheet_fields"?writeCommand.execute(command):readCommand(command));
  if(command.type==="read_open_sheet"&&result.status==="ok"&&!await enabled())return;
  await bridgeClient.submit(credential,result);
 }});
