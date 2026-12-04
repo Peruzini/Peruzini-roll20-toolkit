@@ -90,7 +90,7 @@ function control(identity,edit,mode,expected,deadline){
   if(matched.length!==1||options.some(o=>o.disabled||o.parentElement?.disabled))return fail("select_option_unavailable");
   optionIndex=matched[0].i;if(optionIndex>100)return fail("select_option_unavailable");
  }
- if(mode==="focus"){e.scrollIntoView({block:"nearest",inline:"nearest"});e.focus({preventScroll:true});}
+ if(mode==="focus"){e.scrollIntoView({block:"nearest",inline:"nearest"});window.focus();e.focus({preventScroll:true});}
  if((mode==="focus"||mode==="focused")&&(!document.hasFocus()||document.activeElement!==e))return fail("focus_lost");
  return {status:"ready",kind,optionIndex};
 }
@@ -130,7 +130,7 @@ function controlRow(identity,action,mode,deadline){
  buttons=[...new Set(buttons)].filter(e=>e.tagName==="BUTTON"&&visible(e)&&!e.disabled);
  if(buttons.length!==1)return fail("row_button_not_unique_or_visible");
  const b=buttons[0];
- if(mode==="focus"){b.scrollIntoView({block:"nearest",inline:"nearest"});b.focus({preventScroll:true});}
+ if(mode==="focus"){b.scrollIntoView({block:"nearest",inline:"nearest"});window.focus();b.focus({preventScroll:true});}
  if((mode==="focus"||mode==="focused")&&(!document.hasFocus()||document.activeElement!==b))return fail("focus_lost");
  return {status:"ready",ids};
 }
@@ -154,7 +154,9 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
   if(!grant||grant.sessionId!==g.sessionId||t.url!==c.t.url||t.windowId!==c.t.windowId)throw Error("context_changed");
   if(!t.active)await chromeApi.tabs.update(t.id,{active:true});
   const w=await chromeApi.windows.get(t.windowId);
-  if(!w.focused)await chromeApi.windows.update(t.windowId,{focused:true});
+  if(!w.focused)await chromeApi.windows.update(t.windowId,w.state==="minimized"?{focused:true,state:"normal"}:{focused:true});
+  for(let n=0;n<5;n++){const live=await chromeApi.tabs.get(t.id),win=await chromeApi.windows.get(t.windowId);if(live.active&&win.focused)return;await new Promise(resolve=>setTimeout(resolve,120));}
+  throw Error("window_not_focused");
  }
  async function verify(c,deadline,g){
   if(clock()>=deadline)throw Error("command_expired");
