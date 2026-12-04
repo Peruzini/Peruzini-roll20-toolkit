@@ -1,13 +1,21 @@
 {
   "manifest_version": 3,
   "name": "Peruzini Roll20 Toolkit",
-  "version": "0.7.7",
-  "description": "Diagnóstico, exportação e simulação local de fichas.",
+  "version": "0.8.0",
+  "description": "Painel lateral persistente para diagnóstico, exportação e simulação local de fichas.",
   "permissions": [
     "activeTab",
-    "scripting"
+    "scripting",
+    "sidePanel"
   ],
   "action": {
-    "default_popup": "popup.html"
+    "default_title": "Abrir Roll20 Toolkit"
+  },
+  "minimum_chrome_version": "114",
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
   }
 }
