@@ -34,13 +34,13 @@ async function call(method, params, env = {}, headers = identity) {
   return response.json();
 }
 
-test('discovers the protocol and exposes exactly one read-only tool', async () => {
+test('discovers the protocol and exposes only read-only tools', async () => {
   const { result: discovery } = await call('server/discover');
   assert.deepEqual(discovery.supportedVersions, ['2026-07-28']);
   assert.deepEqual(discovery.capabilities, { tools: {} });
   const { result: { tools } } = await call('tools/list');
-  assert.deepEqual(tools.map(({ name }) => name), ['status_conexao']);
-  assert.equal(tools[0].annotations.readOnlyHint, true);
+  assert.deepEqual(tools.map(({ name }) => name), ['status_conexao','solicitar_leitura_ficha','obter_leitura_ficha']);
+  assert.ok(tools.every(t=>t.annotations.readOnlyHint===true));
 });
 
 test('checks durable status without claiming a Chrome connection', async (t) => {
