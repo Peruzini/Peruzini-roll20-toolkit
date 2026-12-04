@@ -15,7 +15,7 @@ const pump=PeruziniBridgePump.createPump({
  },
  execute:command=>["edit_sheet_fields","manage_sheet_row"].includes(command.type)?writeCommand.execute(command):readCommand(command)
 });
-const bridgeAgent=PeruziniBridgeAgent.createAgent({chromeApi:chrome,client:bridgeClient,onHeartbeat:credential=>{pump.start(credential);}});
+const bridgeAgent=PeruziniBridgeAgent.createAgent({chromeApi:chrome,client:bridgeClient,getConsumerStatus:()=>pump.status(),onHeartbeat:credential=>{pump.start(credential);}});
 const permission=()=>chrome.permissions.contains({origins:[BRIDGE_ORIGIN+"/*"]});
 const initialized=chrome.storage.local.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});
 let startup=initialized.then(async()=>{if(await permission())return bridgeAgent.initialize();return {state:"permission_required"};});
