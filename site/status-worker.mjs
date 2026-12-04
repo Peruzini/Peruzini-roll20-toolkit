@@ -38,6 +38,30 @@ const commandTools = [
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false },
   },
 ];
+const writeTools = [
+  {
+    name: 'solicitar_preenchimento_mochila',
+    description: 'Solicita uma única alteração explicitamente autorizada: preencher o peso vazio da Mochila com 5 lb, na linha e ficha exatas. Exige autorização local de uso único. Não repete uma escrita incerta.',
+    inputSchema: {
+      type: 'object',
+      properties: { campaignId: campaignIdSchema, characterId: campaignIdSchema, rowId: campaignIdSchema },
+      required: ['campaignId', 'characterId', 'rowId'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  },
+  {
+    name: 'obter_resultado_escrita',
+    description: 'Consulta resultado do piloto de escrita por requestId. Uma atualização DOM não prova persistência; confirme por nova leitura após reabrir a ficha.',
+    inputSchema: {
+      type: 'object',
+      properties: { requestId: { type: 'string', format: 'uuid' } },
+      required: ['requestId'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false },
+  },
+];
 const deviceOwner = 'owner';
 
 function ownerForRequest(request, env) {
@@ -77,17 +101,20 @@ async function handleMcp(request, env) {
     case 'server/discover':
       return result({ supportedVersions: [protocolVersion], capabilities: { tools: {} } });
     case 'tools/list':
-      return result({ tools: [tool, ...commandTools] });
+      return result({ tools: [tool, ...commandTools, ...writeTools] });
     case 'tools/call': {
       const name = message.params?.name;
-      if (commandTools.some(t=>t.name===name)) {
-        const args=message.params.arguments, keys=name==='solicitar_leitura_ficha'?['campaignId','characterId']:['requestId'];
+      if ([...commandTools,...writeTools].some(t=>t.name===name)) {
+        const args=message.params.arguments, keys=name==='solicitar_leitura_ficha'?['campaignId','characterId']:name==='solicitar_preenchimento_mochila'?['campaignId','characterId','rowId']:['requestId'];
         if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==keys.length||keys.some(k=>typeof args[k]!=='string'))return error(-32602,'Argumentos inválidos');
         const owner=ownerForRequest(request,env);
         if(!owner)return result({isError:true,content:[{type:'text',text:'Acesso reservado ao proprietário autenticado.'}]});
         try{
           const channel=createCommandChannel({store:createD1Store(env.DB)});
-          const response=await (name==='solicitar_leitura_ficha'?channel.enqueue(owner,args):channel.collect(owner,args.requestId));
+          let response;
+          if(name==='solicitar_leitura_ficha')response=await channel.enqueue(owner,args);
+          else if(name==='solicitar_preenchimento_mochila')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},args.rowId);
+          else response=await channel.collect(owner,args.requestId,name==='obter_resultado_escrita'?'fill_backpack_weight':'read_open_sheet');
           return result({content:[{type:'text',text:JSON.stringify(response)}],structuredContent:response});
         }catch(e){
           const reason=['device_offline','command_busy','invalid_target','invalid_request_id'].includes(e.code)?e.code:'service_unavailable';
