@@ -23,6 +23,14 @@ function validEdits(edits){
 function validCommand(c,now){
  return exact(c,["version","requestId","type","target","edits","issuedAt","expiresAt"])&&c.version===VERSION&&c.type===TYPE&&typeof c.requestId==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(c.requestId)&&exact(c.target,["campaignId","characterId"])&&id(c.target.campaignId)&&id(c.target.characterId)&&Number.isSafeInteger(c.issuedAt)&&Number.isSafeInteger(c.expiresAt)&&c.issuedAt<=now+5000&&c.expiresAt>now&&c.expiresAt>c.issuedAt&&c.expiresAt-c.issuedAt<=120000&&validEdits(c.edits);
 }
+function validRowAction(a){
+ return exact(a,["action","section","rowId","anchorField","anchorValue"])&&section(a.section)&&(
+  a.action==="create"&&a.rowId===null&&a.anchorField===null&&a.anchorValue===null||
+  a.action==="remove"&&id(a.rowId)&&field(a.anchorField)&&typeof a.anchorValue==="string"&&a.anchorValue.length>0&&a.anchorValue.length<=8192);
+}
+function validRowCommand(c,now){
+ return exact(c,["version","requestId","type","target","rowAction","issuedAt","expiresAt"])&&c.version===VERSION&&c.type==="manage_sheet_row"&&typeof c.requestId==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(c.requestId)&&exact(c.target,["campaignId","characterId"])&&id(c.target.campaignId)&&id(c.target.characterId)&&Number.isSafeInteger(c.issuedAt)&&Number.isSafeInteger(c.expiresAt)&&c.issuedAt<=now+5000&&c.expiresAt>now&&c.expiresAt>c.issuedAt&&c.expiresAt-c.issuedAt<=120000&&validRowAction(c.rowAction);
+}
 // Runs in the exact verified sheet frame. Only locates/reads/focuses an existing control.
 // Does not mutate its value; input is sent through Chrome's native keyboard protocol.
 function control(identity,edit,mode,expected,deadline){
@@ -71,6 +79,42 @@ function control(identity,edit,mode,expected,deadline){
  if((mode==="focus"||mode==="focused")&&(!document.hasFocus()||document.activeElement!==e))return fail("focus_lost");
  return {status:"ready",kind,optionIndex};
 }
+// Native repeating-row controls only. No selectors or code supplied by the caller.
+function controlRow(identity,action,mode,deadline){
+ const fail=reason=>({status:"blocked",reason});
+ if(Date.now()>=deadline||window.name!==identity.frameName||!identity.characterName)return fail("context");
+ const visible=e=>e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility==="visible"&&getComputedStyle(e).display!=="none";
+ const roots=[...document.querySelectorAll(".charsheet")].filter(r=>visible(r)&&[...r.querySelectorAll('[name="attr_character_name"]')].some(e=>e.closest(".charsheet")===r&&e.value===identity.characterName));
+ if(roots.length!==1)return fail("sheet_not_unique");
+ const sheet=roots[0],groupName="repeating_"+action.section;
+ const groupId=e=>e.getAttribute("data-groupname")||[...e.classList].find(c=>c===groupName)||"";
+ const groups=[...sheet.querySelectorAll(".repcontainer[data-groupname],.repcontainer,fieldset[class*='repeating_']")].filter(e=>groupId(e)===groupName&&visible(e)&&e.closest(".charsheet")===sheet);
+ const containers=groups.filter(e=>e.classList.contains("repcontainer"));
+ const g=containers.length===1?containers[0]:containers.length===0&&groups.length===1?groups[0]:null;
+ if(!g)return fail("repeating_section_not_unique");
+ const rowId=e=>e.getAttribute("data-reprowid")||e.getAttribute("data-rep-row-id");
+ const rows=[...g.querySelectorAll("[data-reprowid],[data-rep-row-id]")].filter(e=>e.closest(".repcontainer")===g||!e.closest(".repcontainer")&&g.contains(e));
+ const ids=[...new Set(rows.map(rowId).filter(x=>typeof x==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(x)))].sort();
+ if(mode==="inspect")return {status:"ready",ids};
+ let buttons=[];
+ if(action.action==="create"){
+  const controls=[...sheet.querySelectorAll(".repcontrol[data-groupname]")].filter(e=>groupId(e)===groupName&&e.closest(".charsheet")===sheet&&visible(e));
+  buttons=controls.flatMap(e=>[...e.querySelectorAll("button.repcontrol_add")]);
+ }else{
+  if(!ids.includes(action.rowId))return fail("row_absent");
+  const target=rows.filter(e=>rowId(e)===action.rowId);
+  const belongs=e=>{const p=e.closest("[data-reprowid],[data-rep-row-id],.repitem");return p&&rowId(p)===action.rowId&&g.contains(p)};
+  const anchors=[...new Set(target.flatMap(e=>[...e.querySelectorAll("input[name],textarea[name],select[name]")]))].filter(e=>belongs(e)&&(e.name==="attr_"+action.anchorField||e.name==="attr_"+groupName+"_"+action.rowId+"_"+action.anchorField));
+  if(!anchors.length||anchors.some(e=>e.value!==action.anchorValue))return fail("anchor_mismatch");
+  buttons=[...new Set(target.flatMap(e=>[...e.querySelectorAll("button.repcontrol_del")]))].filter(b=>belongs(b));
+ }
+ buttons=[...new Set(buttons)].filter(e=>e.tagName==="BUTTON"&&visible(e)&&!e.disabled);
+ if(buttons.length!==1)return fail("row_button_not_unique_or_visible");
+ const b=buttons[0];
+ if(mode==="focus"){b.scrollIntoView({block:"nearest",inline:"nearest"});b.focus({preventScroll:true});}
+ if((mode==="focus"||mode==="focused")&&(!document.hasFocus()||document.activeElement!==b))return fail("focus_lost");
+ return {status:"ready",ids};
+}
 function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
  const KEY="peruziniGeneralWriteSession",store=chromeApi.storage.session;
  let flight=Promise.resolve();const serial=fn=>{const p=flight.then(fn,fn);flight=p.catch(()=>{});return p;};
@@ -109,7 +153,8 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
    await store.set({[KEY]:grant});return {state:"write_enabled",characterName:c.i.characterName};
   }),
   execute:cmd=>serial(async()=>{
-   if(!validCommand(cmd,clock()))throw Error("invalid_command");
+   const rowMode=cmd.type==="manage_sheet_row";
+   if(!(rowMode?validRowCommand(cmd,clock()):validCommand(cmd,clock())))throw Error("invalid_command");
    const base={version:VERSION,requestId:cmd.requestId,target:cmd.target};
    const reject=error=>({...base,status:"error",data:null,error});
    const g=(await store.get(KEY))[KEY];if(!g||!match(g.target,cmd.target))return reject("write_session_missing");
@@ -119,13 +164,34 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
     if(!match(c.i,cmd.target)||c.t.id!==g.tabId||c.t.windowId!==g.windowId||c.t.url!==g.url||c.i.frameName!==g.frameName||c.i.characterName!==g.characterName)return reject("identity_changed");
     await verify(c,cmd.expiresAt,g);
     // Validate the whole batch before any edit. Visible controls only.
-    for(const e of cmd.edits){const p=await locate(c,e,"probe",e.before,cmd.expiresAt);if(p?.status!=="ready")return reject(p?.reason||"preflight_failed");}
+    const rowLocate=async mode=>{const out=await chromeApi.scripting.executeScript({target:{tabId:c.t.id,frameIds:[c.i.frameId]},func:controlRow,args:[c.i,cmd.rowAction,mode,cmd.expiresAt]});return out.length===1&&out[0].frameId===c.i.frameId?out[0].result:{status:"blocked",reason:"frame"};};
+    if(rowMode){const p=await rowLocate("probe");if(p?.status!=="ready")return reject(p?.reason||"preflight_failed");}
+    else for(const e of cmd.edits){const p=await locate(c,e,"probe",e.before,cmd.expiresAt);if(p?.status!=="ready")return reject(p?.reason||"preflight_failed");}
     dbg={tabId:c.t.id};await chromeApi.debugger.attach(dbg,"1.3");
     const send=(method,params)=>chromeApi.debugger.sendCommand(dbg,method,params);
     const key=async(key,code,vk,modifiers=0)=>{
      await send("Input.dispatchKeyEvent",{type:"rawKeyDown",key,code,windowsVirtualKeyCode:vk,modifiers});
      await send("Input.dispatchKeyEvent",{type:"keyUp",key,code,windowsVirtualKeyCode:vk,modifiers});
     };
+    if(rowMode){
+     await verify(c,cmd.expiresAt,g);
+     const p=await rowLocate("focus");if(p?.status!=="ready")return reject(p?.reason||"row_focus_failed");
+     await verify(c,cmd.expiresAt,g);const f=await rowLocate("focused");if(f?.status!=="ready"||!same(f.ids,p.ids))return reject("row_context_changed");
+     attempted=true;await key(" ","Space",32);
+     const before=f.ids;let after=null;
+     // Read-only polling of the already identified section, never repeat the mutation.
+     for(let n=0;n<12;n++){
+      await new Promise(resolve=>setTimeout(resolve,250));
+      await verify(c,cmd.expiresAt,g);const v=await rowLocate("inspect");
+      if(v?.status!=="ready")throw Error("row_inspection_failed");
+      if(!same(v.ids,before)){after=v.ids;break;}
+     }
+     if(!after)throw Error("row_change_not_observed");
+     const added=after.filter(id=>!before.includes(id)),removed=before.filter(id=>!after.includes(id));
+     const a=cmd.rowAction;
+     if(a.action==="create"?(added.length!==1||removed.length!==0):(added.length!==0||removed.length!==1||removed[0]!==a.rowId))throw Error("unexpected_row_delta");
+     return {...base,status:"ok",data:{stage:"native_row_change_observed",persistenceConfirmed:false,action:a.action,section:a.section,rowId:a.action==="create"?added[0]:a.rowId,beforeCount:before.length,afterCount:after.length},error:null};
+    }
     for(const e of cmd.edits){
      await verify(c,cmd.expiresAt,g);
      const p=await locate(c,e,"focus",e.before,cmd.expiresAt);if(p?.status!=="ready")throw Error("focus_failed");
@@ -147,6 +213,6 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
   })
  };
 }
-const api={validEdits,validCommand,createWriter,control};
+const api={validEdits,validCommand,validRowAction,validRowCommand,createWriter,control,controlRow};
 if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniGeneralWrite=api;
 })(globalThis);
