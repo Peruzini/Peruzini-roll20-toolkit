@@ -90,8 +90,17 @@ function control(identity,edit,mode,expected,deadline){
   if(matched.length!==1||options.some(o=>o.disabled||o.parentElement?.disabled))return fail("select_option_unavailable");
   optionIndex=matched[0].i;if(optionIndex>100)return fail("select_option_unavailable");
  }
+ if(mode==="point"){
+  e.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+  const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+  if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>=innerWidth||y>=innerHeight||document.elementFromPoint(x,y)!==e)return fail("control_pointer_obstructed");
+  return {status:"ready",kind,optionIndex,point:{x,y,width:innerWidth,height:innerHeight}};
+ }
  if(mode==="focus"){e.scrollIntoView({block:"nearest",inline:"nearest"});window.focus();e.focus({preventScroll:true});}
- if((mode==="focus"||mode==="focused")&&(!document.hasFocus()||document.activeElement!==e))return fail("focus_lost");
+ if(mode==="focus"||mode==="focused"){
+  if(document.activeElement!==e)return fail("active_element_mismatch");
+  if(!document.hasFocus())return fail("document_not_focused");
+ }
  return {status:"ready",kind,optionIndex};
 }
 // Native repeating-row controls only. No selectors or code supplied by the caller.
@@ -130,9 +139,35 @@ function controlRow(identity,action,mode,deadline){
  buttons=[...new Set(buttons)].filter(e=>e.tagName==="BUTTON"&&visible(e)&&!e.disabled);
  if(buttons.length!==1)return fail("row_button_not_unique_or_visible");
  const b=buttons[0];
+ if(mode==="point"){
+  b.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+  const r=b.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2,hit=document.elementFromPoint(x,y);
+  if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>=innerWidth||y>=innerHeight||!(hit===b||b.contains(hit)))return fail("row_pointer_obstructed");
+  return {status:"ready",ids,point:{x,y,width:innerWidth,height:innerHeight}};
+ }
  if(mode==="focus"){b.scrollIntoView({block:"nearest",inline:"nearest"});window.focus();b.focus({preventScroll:true});}
- if((mode==="focus"||mode==="focused")&&(!document.hasFocus()||document.activeElement!==b))return fail("focus_lost");
+ if(mode==="focus"||mode==="focused"){
+  if(document.activeElement!==b)return fail("active_element_mismatch");
+  if(!document.hasFocus())return fail("document_not_focused");
+ }
  return {status:"ready",ids};
+}
+// Translate a verified child-frame control to the top viewport for a native pointer event.
+// Only the unique sheet iframe associated with the already resolved character may receive input.
+function mapFramePoint(identity,p){
+ const fail=reason=>({status:"blocked",reason});
+ if(!p||![p.x,p.y,p.width,p.height].every(Number.isFinite)||p.x<0||p.y<0||p.x>=p.width||p.y>=p.height)return fail("pointer_invalid");
+ const frames=[...document.querySelectorAll("iframe[name]")].filter(f=>f.name===identity.frameName&&f.isConnected&&f.getClientRects().length&&f.closest(".ui-dialog"));
+ if(frames.length!==1)return fail("sheet_iframe_not_unique");
+ const f=frames[0],owner=f.closest("[data-characterid],[data-character-id]");
+ const ids=[f.getAttribute("data-characterid"),f.getAttribute("data-character-id"),owner?.getAttribute("data-characterid"),owner?.getAttribute("data-character-id")].filter(Boolean);
+ if(ids.some(id=>id!==identity.characterId))return fail("sheet_iframe_identity_mismatch");
+ if(Math.abs(f.clientWidth-p.width)>3||Math.abs(f.clientHeight-p.height)>3)return fail("sheet_iframe_size_mismatch");
+ const r=f.getBoundingClientRect(),sx=r.width/f.offsetWidth,sy=r.height/f.offsetHeight;
+ if(!Number.isFinite(sx)||!Number.isFinite(sy)||sx<=0||sy<=0)return fail("sheet_iframe_geometry");
+ const x=r.left+(f.clientLeft+p.x)*sx,y=r.top+(f.clientTop+p.y)*sy;
+ if(x<0||y<0||x>=innerWidth||y>=innerHeight||document.elementFromPoint(x,y)!==f)return fail("sheet_iframe_obstructed");
+ return {status:"ready",x,y};
 }
 function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
  const KEY="peruziniGeneralWriteSession",store=chromeApi.storage.session;
@@ -175,6 +210,14 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
   const out=await chromeApi.scripting.executeScript({target:{tabId:c.t.id,frameIds:[c.i.frameId]},func:control,args:[c.i,e,mode,expected,deadline]});
   return out.length===1&&out[0].frameId===c.i.frameId?out[0].result:{status:"blocked",reason:"frame"};
  }
+ async function pointer(c,p){
+  if(!p||![p.x,p.y,p.width,p.height].every(Number.isFinite))throw Error("pointer_invalid");
+  if(c.i.frameId===0)return {x:p.x,y:p.y};
+  const out=await chromeApi.scripting.executeScript({target:{tabId:c.t.id,frameIds:[0]},func:mapFramePoint,args:[c.i,p]});
+  const v=out.length===1&&out[0].frameId===0?out[0].result:null;
+  if(v?.status!=="ready")throw Error(v?.reason||"pointer_frame_unavailable");
+  return {x:v.x,y:v.y};
+ }
  async function clear(){await store.remove(KEY);}
  return {
   clear,
@@ -209,15 +252,21 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
     phase="debugger_attach";
     const debugTarget={tabId:c.t.id};await chromeApi.debugger.attach(debugTarget,"1.3");dbg=debugTarget;
     const send=(method,params)=>chromeApi.debugger.sendCommand(dbg,method,params);
+    const click=async p=>{
+     await send("Input.dispatchMouseEvent",{type:"mousePressed",x:p.x,y:p.y,button:"left",buttons:1,clickCount:1});
+     await send("Input.dispatchMouseEvent",{type:"mouseReleased",x:p.x,y:p.y,button:"left",buttons:0,clickCount:1});
+    };
     const key=async(key,code,vk,modifiers=0)=>{
      await send("Input.dispatchKeyEvent",{type:"rawKeyDown",key,code,windowsVirtualKeyCode:vk,modifiers});
      await send("Input.dispatchKeyEvent",{type:"keyUp",key,code,windowsVirtualKeyCode:vk,modifiers});
     };
     if(rowMode){
      await verify(c,cmd.expiresAt,g);
-     phase="row_focus";const p=await rowLocate("focus");if(p?.status!=="ready")return reject(p?.reason||"row_focus_failed");
-     await verify(c,cmd.expiresAt,g);const f=await rowLocate("focused");if(f?.status!=="ready"||!same(f.ids,p.ids))return reject("row_context_changed");
-     attempted=true;await key(" ","Space",32);
+     phase="row_pointer";const p=await rowLocate("point");if(p?.status!=="ready")return reject(p?.reason||"row_pointer_failed");
+     const mapped=await pointer(c,p.point);
+     const f=await rowLocate("point");if(f?.status!=="ready"||!same(f.ids,p.ids)||!same(f.point,p.point))return reject("row_context_changed");
+     const mappedAgain=await pointer(c,f.point);if(!same(mapped,mappedAgain))return reject("row_pointer_moved");
+     phase="native_row_input";attempted=true;await click(mappedAgain);
      const before=f.ids;let after=null;
      // Read-only polling of the already identified section, never repeat the mutation.
      for(let n=0;n<12;n++){
@@ -235,13 +284,22 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
     for(const e of cmd.edits){
      await verify(c,cmd.expiresAt,g);
      phase="field_prepare";const ready=await locate(c,e,"prepare",e.before,cmd.expiresAt);if(ready?.status!=="ready")throw Error("field_"+(ready?.reason||"unavailable"));
-     phase="field_focus";const p=await locate(c,e,"focus",e.before,cmd.expiresAt);if(p?.status!=="ready")throw Error("field_"+(p?.reason||"focus_failed"));
-     await verify(c,cmd.expiresAt,g);
-     const f=await locate(c,e,"focused",e.before,cmd.expiresAt);if(f?.status!=="ready")throw Error("field_"+(f?.reason||"focus_changed"));
-     phase="native_input";attempted=true;
-     if(f.kind==="text"){await key("a","KeyA",65,2);if(e.after==="")await key("Backspace","Backspace",8);else await send("Input.insertText",{text:e.after});}
-     else if(f.kind==="checkbox"||f.kind==="radio")await key(" ","Space",32);
-     else if(f.kind==="select"){await key("Home","Home",36);for(let n=0;n<f.optionIndex;n++)await key("ArrowDown","ArrowDown",40);}
+     phase="field_pointer";
+     const p=await locate(c,e,"point",e.before,cmd.expiresAt);if(p?.status!=="ready")throw Error("field_"+(p?.reason||"pointer_failed"));
+     const mapped=await pointer(c,p.point);
+     const v=await locate(c,e,"point",e.before,cmd.expiresAt);
+     if(v?.status!=="ready"||!same(v.point,p.point)||v.kind!==p.kind)throw Error("field_pointer_moved");
+     const mappedAgain=await pointer(c,v.point);if(!same(mapped,mappedAgain))throw Error("field_pointer_moved");
+     // A checkbox/radio click changes data immediately; text/select click merely establishes native focus.
+     if(v.kind==="checkbox"||v.kind==="radio"){phase="native_input";attempted=true;await click(mappedAgain);}
+     else {
+      phase="field_click";await click(mappedAgain);
+      phase="field_focus";await verify(c,cmd.expiresAt,g);
+      const f=await locate(c,e,"focused",e.before,cmd.expiresAt);if(f?.status!=="ready")throw Error("field_"+(f?.reason||"focus_changed"));
+      phase="native_input";attempted=true;
+      if(f.kind==="text"){await key("a","KeyA",65,2);if(e.after==="")await key("Backspace","Backspace",8);else await send("Input.insertText",{text:e.after});}
+      else if(f.kind==="select"){await key("Home","Home",36);for(let n=0;n<f.optionIndex;n++)await key("ArrowDown","ArrowDown",40);await key("Enter","Enter",13);}
+     }
      await key("Tab","Tab",9);
      phase="post_input";await new Promise(resolve=>setTimeout(resolve,350));
      await verify(c,cmd.expiresAt,g);
@@ -251,7 +309,7 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
     }
     return {...base,status:"ok",data:{stage:"native_input_observed",persistenceConfirmed:false,results},error:null};
    }catch(e){
-    const known=new Set(["access","editor_not_unique","editor_not_active","identity","context_changed","command_expired","read_disabled","roll20_permission_missing","debugger_permission_missing","write_session_revoked","window_not_focused","field_focus_lost","field_current_value_mismatch","field_control_not_unique_or_visible","field_control_unavailable","field_focus_failed","field_focus_changed","field_not_found","field_control_hidden_or_readonly","field_control_ambiguous","native_value_not_confirmed","row_change_not_observed","row_inspection_failed","unexpected_row_delta"]);
+    const known=new Set(["access","editor_not_unique","editor_not_active","identity","context_changed","command_expired","read_disabled","roll20_permission_missing","debugger_permission_missing","write_session_revoked","window_not_focused","field_focus_lost","field_active_element_mismatch","field_document_not_focused","field_control_pointer_obstructed","field_pointer_moved","field_pointer_failed","pointer_invalid","sheet_iframe_not_unique","sheet_iframe_identity_mismatch","sheet_iframe_size_mismatch","sheet_iframe_geometry","sheet_iframe_obstructed","pointer_frame_unavailable","field_current_value_mismatch","field_control_not_unique_or_visible","field_control_unavailable","field_focus_failed","field_focus_changed","field_not_found","field_control_hidden_or_readonly","field_control_ambiguous","native_value_not_confirmed","row_change_not_observed","row_inspection_failed","unexpected_row_delta"]);
     const reason=known.has(e?.message)?e.message:phase==="debugger_attach"?"debugger_attach_failed":"operation_failed";
     return reject((attempted?"write_uncertain_read_before_retry":"precondition")+":"+phase+":"+reason);
    }
@@ -259,6 +317,6 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
   })
  };
 }
-const api={validEdits,validCommand,validRowAction,validRowCommand,createWriter,control,controlRow};
+const api={validEdits,validCommand,validRowAction,validRowCommand,createWriter,control,controlRow,mapFramePoint};
 if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniGeneralWrite=api;
 })(globalThis);
