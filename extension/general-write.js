@@ -2,7 +2,7 @@
 "use strict";
 // Typed field protocol. No selectors, scripts, URLs or arbitrary DevTools methods from MCP.
 const VERSION="r20-bridge-1",TYPE="edit_sheet_fields";
-const id=v=>typeof v==="string"&&/^[-A-Za-z0-9]{1,128}$/.test(v);
+const id=v=>typeof v==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(v);
 const field=v=>typeof v==="string"&&/^[a-z][a-z0-9_]{0,127}$/i.test(v)&&!/(?:password|credential|token|cookie|session|authorization|secret)/i.test(v);
 const section=v=>typeof v==="string"&&/^[a-z][a-z0-9_-]{0,63}$/i.test(v);
 const obj=v=>!!v&&typeof v==="object"&&!Array.isArray(v);
@@ -34,7 +34,7 @@ function control(identity,edit,mode,expected,deadline){
  const sheet=roots[0],base="attr_"+edit.field.toLowerCase();
  function belongs(e){
   const name=e.name.toLowerCase();
-  if(edit.section!==null&&name===("attr_repeating_"+edit.section+"_"+edit.rowId+"_"+edit.field).toLowerCase())return true;
+  if(edit.section!==null&&e.name==="attr_repeating_"+edit.section+"_"+edit.rowId+"_"+edit.field)return true;
   if(name!==base)return false;
   const row=e.closest("[data-reprowid],[data-rep-row-id],.repitem");
   const group=e.closest("[data-groupname],fieldset[class*='repeating_'],.repcontainer");
@@ -47,7 +47,7 @@ function control(identity,edit,mode,expected,deadline){
  const all=[...sheet.querySelectorAll("input[name],textarea[name],select[name]")].filter(e=>e.closest(".charsheet")===sheet&&belongs(e));
  const editable=all.filter(e=>visible(e)&&!e.disabled&&!e.readOnly&&(!e.multiple)&&(!e.closest("[inert]"))&&(e.tagName==="TEXTAREA"||e.tagName==="SELECT"||["text","number","checkbox","radio","search","tel","email","url"].includes(e.type)));
  let e=editable.length===1?editable[0]:null;
- if(editable.length>1&&editable.every(x=>x.type==="radio")&&typeof expected==="string"){
+ if(editable.length&&editable.every(x=>x.type==="radio")&&typeof expected==="string"){
   const selected=editable.filter(x=>x.checked);
   if(selected.length!==1||selected[0].value!==expected)return fail("radio_value_mismatch");
   const desired=editable.filter(x=>x.value===edit.after);
@@ -68,7 +68,7 @@ function control(identity,edit,mode,expected,deadline){
   optionIndex=matched[0].i;if(optionIndex>100)return fail("select_option_unavailable");
  }
  if(mode==="focus"){e.scrollIntoView({block:"nearest",inline:"nearest"});e.focus({preventScroll:true});}
- if((mode==="focus"||mode==="focused")&&document.activeElement!==e)return fail("focus_lost");
+ if((mode==="focus"||mode==="focused")&&(!document.hasFocus()||document.activeElement!==e))return fail("focus_lost");
  return {status:"ready",kind,optionIndex};
 }
 function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
