@@ -29,6 +29,7 @@ function createPump({chromeApi,client,execute,enabled,credentialCurrent,clock=Da
      const replacement={...box,sanitized:true,result:errorResult(box.result,"result_rejected_execution_uncertain")};
      await store.set({[KEY]:replacement});status("result_rejected",400);return false;
     }
+    if(e?.status===400&&box.sanitized){await store.remove(KEY);status("result_rejected",400);return false;}
     status("result_pending",e?.status);return false;
    }
   };
