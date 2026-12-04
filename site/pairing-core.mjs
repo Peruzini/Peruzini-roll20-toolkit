@@ -1,3 +1,4 @@
+import { pruneCommand } from './command-channel.mjs';
 // R20-MCP-03: storage-independent pairing core. Never use process memory in production.
 const TOKEN=/^[0-9a-f]{64}$/;
 const DEVICE=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -38,7 +39,7 @@ export function createPairing({store,clock=Date.now,makeToken=random,makeId=()=>
    const tokenHash=await digest(token),now=clock();
    return tx(owner,s=>{
     if(!s.device||s.device.id!==deviceId||s.device.expiresAt<=now||s.device.tokenHash!==tokenHash)throw fail("unauthorized");
-    return {state:{...s,device:{...s.device,lastSeen:now}},result:{connected:true,expiresAt:s.device.expiresAt}};
+    return {state:{...pruneCommand(s,now),device:{...s.device,lastSeen:now}},result:{connected:true,expiresAt:s.device.expiresAt}};
    });
   },
   async revoke(owner){return tx(owner,()=>({state:empty(),result:{revoked:true}}));},
