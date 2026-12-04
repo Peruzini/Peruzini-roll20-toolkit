@@ -39,9 +39,9 @@ test('discovers the protocol and exposes read-only tools and generic field editi
   assert.deepEqual(discovery.supportedVersions, ['2026-07-28']);
   assert.deepEqual(discovery.capabilities, { tools: {} });
   const { result: { tools } } = await call('tools/list');
-  assert.deepEqual(tools.map(({ name }) => name), ['status_conexao','solicitar_leitura_ficha','obter_leitura_ficha','editar_campos_ficha','obter_resultado_escrita']);
-  assert.deepEqual(tools.filter(t=>t.annotations.readOnlyHint===false).map(t=>t.name),['editar_campos_ficha']);
-  assert.deepEqual(tools.filter(t=>t.annotations.destructiveHint===true).map(t=>t.name),['editar_campos_ficha']);
+  assert.deepEqual(tools.map(({ name }) => name), ['status_conexao','solicitar_leitura_ficha','obter_leitura_ficha','editar_campos_ficha','gerenciar_linhas_ficha','obter_resultado_escrita']);
+  assert.deepEqual(tools.filter(t=>t.annotations.readOnlyHint===false).map(t=>t.name),['editar_campos_ficha','gerenciar_linhas_ficha']);
+  assert.deepEqual(tools.filter(t=>t.annotations.destructiveHint===true).map(t=>t.name),['editar_campos_ficha','gerenciar_linhas_ficha']);
 });
 
 test('checks durable status without claiming a Chrome connection', async (t) => {
@@ -156,4 +156,23 @@ test('generic native field edits require exact target, expected values and one c
  assert.equal((await collect('obter_leitura_ficha')).result.structuredContent.status,'not_available');
  assert.deepEqual((await collect('obter_resultado_escrita')).result.structuredContent.result,result);
  assert.equal((await collect('obter_resultado_escrita')).result.structuredContent.status,'not_available');
+});
+
+test('generic row creation and deletion use bounded native row commands',async t=>{
+ const env=environment(t);
+ const {code}=await (await post(env,'issue',{}, {...identity,Origin:origin})).json();
+ const {deviceId,token}=await (await post(env,'pair',{code})).json();
+ const auth={...identity,Authorization:'Bearer '+token},target={campaignId:'fixture-game',characterId:'fixture-character'};
+ await post(env,'heartbeat',{deviceId},auth);
+ for(const action of ['create','remove']){
+  const rowAction={action,section:'spell-cantrip',rowId:action==='create'?null:'fixture-row',anchorField:action==='create'?null:'spellname',anchorValue:action==='create'?null:'Fixture'};
+  const queued=(await call('tools/call',{name:'gerenciar_linhas_ficha',arguments:{...target,rowAction}},env)).result.structuredContent;
+  assert.equal(queued.status,'queued');
+  const {command}=await (await post(env,'command-poll',{deviceId},auth)).json();assert.equal(command.type,'manage_sheet_row');assert.deepEqual(command.rowAction,rowAction);
+  const data={stage:'native_row_change_observed',persistenceConfirmed:false,action,section:rowAction.section,rowId:'fixture-row',beforeCount:action==='create'?0:1,afterCount:action==='create'?1:0};
+  const result={version:command.version,requestId:command.requestId,target,status:'ok',data,error:null};
+  assert.equal((await post(env,'command-result',{deviceId,result:{...result,data:{...data,afterCount:5}}},auth)).status,400);
+  assert.equal((await post(env,'command-result',{deviceId,result},auth)).status,200);
+  assert.deepEqual((await call('tools/call',{name:'obter_resultado_escrita',arguments:{requestId:queued.requestId}},env)).result.structuredContent.result,result);
+ }
 });
