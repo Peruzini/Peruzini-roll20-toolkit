@@ -37,7 +37,7 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
    await chrome.storage.local.set({[READ_KEY]:true});return {state:"read_enabled"};
   }
   if(!await permission())return {state:"permission_required"};
-  if(msg.action==="bridge_status"){const result=await bridgeAgent.heartbeat();return {...result,consumer:pump.status()};}
+  if(msg.action==="bridge_status"){const result=await bridgeAgent.heartbeat();return {...result,consumer:pump.status(),legacyDiagnostic:writeCommand.diagnostic()};}
   if(typeof msg.code!=="string"||!/^[0-9a-f]{64}$/.test(msg.code))return {state:"invalid_code"};
   await writeCommand.clear();await pump.stop();return bridgeAgent.pair(msg.code);
  };
