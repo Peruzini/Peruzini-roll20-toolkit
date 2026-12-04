@@ -14,7 +14,7 @@ function createAgent({chromeApi,client,clock=Date.now}){
   const p=await credential();if(!p)return {state:"unpaired"};
   if(p.expiresAt<=clock()){await stop();return {state:"expired"};}
   try{await client.heartbeat(p);return {state:"connected",expiresAt:p.expiresAt};}
-  catch(e){if(e.status===401){await stop();return {state:"revoked"};}return {state:"offline"};}
+  catch(e){if(e.status===401||e.status===403)return {state:"authentication_required"};return {state:"offline"};}
  }
  return {
   async initialize(){await store.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});return serial(async()=>{if(await credential()){await chromeApi.alarms.create(ALARM,{periodInMinutes:0.5});return pulse();}return {state:"unpaired"};});},
