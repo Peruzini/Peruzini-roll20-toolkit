@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Peruzini Roll20 Toolkit",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Painel lateral persistente para diagnóstico, exportação e simulação local de fichas.",
   "permissions": [
     "activeTab",
