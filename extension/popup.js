@@ -76,8 +76,10 @@ async function run(mode) {
         const check=await scan(tab.id);
         if(!PeruziniIdentity.targetMatches(check.resolved,verified)||check.resolved.identity.frameId!==verified.frameId||check.resolved.identity.frameName!==verified.frameName)throw Error("Alvo mudou antes da escrita.");
         await chrome.scripting.executeScript({target:{tabId:tab.id,frameIds:[verified.frameId]},files:["writer.js"]});
-        const applied=await chrome.scripting.executeScript({target:{tabId:tab.id,frameIds:[verified.frameId]},func:(identity,ops)=>globalThis.PeruziniWriter.applyWeightBatch(document,identity,ops),args:[verified,batch]});
-        preview.textContent=JSON.stringify(applied[0]?.result,null,2);
+        const applied=await chrome.scripting.executeScript({target:{tabId:tab.id,frameIds:[verified.frameId]},func:(identity,ops)=>{try{return globalThis.PeruziniWriter.applyWeightBatch(document,identity,ops)}catch(e){return {error:String(e.message||e),persistenceConfirmed:false}}},args:[verified,batch]});
+        const outcome=applied[0]?.result;
+        if(!outcome||outcome.error||!Array.isArray(outcome.results))throw Error(outcome?.error||"Adaptador não retornou resultado; nenhuma escrita confirmada.");
+        preview.textContent=JSON.stringify(outcome,null,2);
         preview.hidden=false;
         output.textContent="Escrita limitada aos pesos vazios; persistência ainda não confirmada. Nenhuma outra operação autorizada pelo adaptador.";
         return;
