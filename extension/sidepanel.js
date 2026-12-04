@@ -1,6 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id);
-const controls=["scan","export","simulate","patch"].map($),fileInput=$("patch"),output=$("result"),preview=$("preview"),summary=$("summary"),empty=$("empty");
+const controls=["scan","export","simulate","patch","grant"].map($),fileInput=$("patch"),output=$("result"),preview=$("preview"),summary=$("summary"),empty=$("empty");
 const session=PeruziniPanelSession.createSession();
 const labels={fill:"Campos vazios",unchanged:"Já presentes",preserve:"Preservar",blocked:"Bloqueados",duplicate:"Duplicados",review:"Revisar"};
 let busy=false,pilotBatch=[],pilotIdentity=null,pilotReady=null;
@@ -45,3 +45,5 @@ fileInput.addEventListener("change",clearPreview);
 chrome.tabs.onActivated.addListener(info=>{const t=session.current();if(t&&info.windowId===t.windowId&&info.tabId!==t.tabId)invalidate();});
 chrome.tabs.onUpdated.addListener((id,change)=>{const t=session.current();if(t&&id===t.tabId&&(change.status==="loading"||change.url!==undefined))invalidate();});
 chrome.tabs.onRemoved.addListener(id=>{if(session.current()?.tabId===id)invalidate();});
+
+$("grant").addEventListener("click",async()=>{try{const ok=await chrome.permissions.request({origins:["https://app.roll20.net/*"]});output.textContent=ok?"Acesso ao Roll20 autorizado. Execute o diagnóstico.":"Permissão não concedida."; }catch(e){output.textContent="Permissão indisponível: "+e.message;}});
