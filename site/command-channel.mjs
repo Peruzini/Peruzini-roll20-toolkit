@@ -20,13 +20,13 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
  const authenticate=async (deviceId,token)=>{if(!uuid(deviceId)||typeof token!=="string"||! /^[0-9a-f]{64}$/.test(token))throw fail("unauthorized");return {deviceId,tokenHash:await hash(token)};};
  const guard=(s,now,a)=>{const d=s.device;if(!d||d.id!==a.deviceId||d.tokenHash!==a.tokenHash||d.expiresAt<=now)throw fail("unauthorized");};
  return {
-  enqueue(owner,target){
-   if(!targetOk(target))throw fail("invalid_target");
+  enqueue(owner,target,writeRowId=null){
+   if(!targetOk(target)||writeRowId!==null&&!id(writeRowId))throw fail("invalid_target");
    const requestId=makeId();if(!uuid(requestId))throw fail("invalid_request_id");
    return tx(owner,(s,now)=>{
     const d=s.device;if(!d||d.expiresAt<=now||!Number.isSafeInteger(d.lastSeen)||d.lastSeen>now||now-d.lastSeen>90000)throw fail("device_offline");
     if(s.command)throw fail("command_busy");
-    const command={version:VERSION,requestId,type:"read_open_sheet",target,issuedAt:now,expiresAt:now+TTL};
+    const command={version:VERSION,requestId,type:writeRowId===null?"read_open_sheet":"fill_backpack_weight",target,...(writeRowId===null?{}:{rowId:writeRowId}),issuedAt:now,expiresAt:now+TTL};
     return {state:{...s,command:{phase:"queued",deviceId:d.id,command}},result:{status:"queued",requestId,expiresAt:command.expiresAt}};
    });
   },
@@ -45,15 +45,17 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
     if(!exact(result,["version","requestId","status","target","data","error"])||result.version!==VERSION||result.requestId!==cmd.requestId||!same(result.target,cmd.target)||!["ok","unavailable","identity_mismatch","ambiguous","error"].includes(result.status))throw fail("invalid_result");
     if(result.status==="ok"){
      const d=result.data;
-     if(result.error!==null||!object(d)||d.schemaVersion!=="0.3.0"||d.identity?.campaignId!==cmd.target.campaignId||d.identity?.characterId!==cmd.target.characterId||d.coverage?.status!=="partial"||!object(d.sections)||!object(d.repeated)||new TextEncoder().encode(JSON.stringify(d)).byteLength>MAX_BYTES)throw fail("invalid_result");
+     if(cmd.type==="fill_backpack_weight"){
+      if(result.error!==null||!exact(d,["rowId","itemName","before","after","unit","stage","persistenceConfirmed"])||d.rowId!==cmd.rowId||d.itemName!=="Mochila"||d.before!==""||d.after!=="5"||d.unit!=="lb"||d.stage!=="dom_updated"||d.persistenceConfirmed!==false)throw fail("invalid_result");
+     }else if(result.error!==null||!object(d)||d.schemaVersion!=="0.3.0"||d.identity?.campaignId!==cmd.target.campaignId||d.identity?.characterId!==cmd.target.characterId||d.coverage?.status!=="partial"||!object(d.sections)||!object(d.repeated)||new TextEncoder().encode(JSON.stringify(d)).byteLength>MAX_BYTES)throw fail("invalid_result");
     }else if(result.data!==null||typeof result.error!=="string"||!result.error.length||result.error.length>200)throw fail("invalid_result");
     return {state:{...s,command:{...c,phase:"completed",result,retainUntil:now+RESULT_TTL}},result:{accepted:true}};
    });
   },
-  collect(owner,requestId){
+  collect(owner,requestId,expectedType="read_open_sheet"){
    if(!uuid(requestId))throw fail("invalid_request_id");
    return tx(owner,(s)=>{const c=s.command;
-    if(!c||c.command.requestId!==requestId)return {state:s,result:{status:"not_available",requestId}};
+    if(!c||c.command.requestId!==requestId||c.command.type!==expectedType)return {state:s,result:{status:"not_available",requestId}};
     if(c.phase!=="completed")return {state:s,result:{status:c.phase,requestId,expiresAt:c.command.expiresAt}};
     const {command,...rest}=s;return {state:rest,result:{status:"completed",requestId,result:c.result}};
    });
