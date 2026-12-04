@@ -14,10 +14,19 @@ export function createCommandRoutes({channel,ownerForRequest,rateLimit}){
   if(!owner||!auth)return json({error:"unauthorized"},401);
   const poll=path.endsWith("command-poll");
   try{
-   if(rateLimit&&!await rateLimit(poll?"command-poll":"command-result",poll?12:6))return json({error:"rate_limited"},429);
-   const body=await parse(request,poll?4096:140*1024),keys=poll?["deviceId"]:["deviceId","result"];
+   if(rateLimit&&!await rateLimit(poll?"command-poll":"command-result",poll?30:20))return json({error:"rate_limited"},429);
+   const body=await parse(request,poll?4096:140*1024),keys=poll?(Object.hasOwn(body??{},"waitMs")?["deviceId","waitMs"]:["deviceId"]):["deviceId","result"];
    if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).length!==keys.length||keys.some(k=>!Object.hasOwn(body,k)))return json({error:"invalid_body"},400);
-   return json(await (poll?channel.poll(owner,body.deviceId,auth[1]):channel.submit(owner,body.deviceId,auth[1],body.result)));
+   if(!poll)return json(await channel.submit(owner,body.deviceId,auth[1],body.result));
+   const wait=body.waitMs??0;if(!Number.isSafeInteger(wait)||wait<0||wait>7000)return json({error:"invalid_body"},400);
+   const deadline=Date.now()+wait;
+   let value=await channel.poll(owner,body.deviceId,auth[1]);
+   while(!value.command&&Date.now()<deadline&&!request.signal.aborted){
+    await new Promise(resolve=>setTimeout(resolve,Math.min(750,Math.max(0,deadline-Date.now()))));
+    if(request.signal.aborted)break;
+    value=await channel.poll(owner,body.deviceId,auth[1],{recordContact:false});
+   }
+   return json(value);
   }catch(e){const status=e.code==="unauthorized"?401:e.code==="command_unavailable"?409:e.code==="invalid_result"||e.message==="invalid_body"||e instanceof SyntaxError?400:503;return json({error:status===503?"service_unavailable":e.code||"invalid_body"},status);}
  };
 }
