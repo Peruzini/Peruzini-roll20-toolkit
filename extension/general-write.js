@@ -44,15 +44,30 @@ function control(identity,edit,mode,expected,deadline){
   const name=e.name.toLowerCase();
   if(edit.section!==null&&e.name==="attr_repeating_"+edit.section+"_"+edit.rowId+"_"+edit.field)return true;
   if(name!==base)return false;
-  const row=e.closest("[data-reprowid],[data-rep-row-id],.repitem");
+  const row=e.closest("[data-reprowid],[data-rep-row-id]");
   const group=e.closest("[data-groupname],fieldset[class*='repeating_'],.repcontainer");
-  if(edit.section===null)return !row&&!group;
+  if(edit.section===null)return !row&&!group&&!e.closest(".repitem");
   if(!row||!group||!sheet.contains(row)||!sheet.contains(group))return false;
   const rid=row.getAttribute("data-reprowid")||row.getAttribute("data-rep-row-id");
   const g=(group.getAttribute("data-groupname")||[...group.classList].find(c=>c.startsWith("repeating_"))||"").replace(/^repeating_/,"");
   return rid===edit.rowId&&g===edit.section;
  }
- const all=[...sheet.querySelectorAll("input[name],textarea[name],select[name]")].filter(e=>e.closest(".charsheet")===sheet&&belongs(e));
+ let all=[...sheet.querySelectorAll("input[name],textarea[name],select[name]")].filter(e=>e.closest(".charsheet")===sheet&&belongs(e));
+ // Only recognized presentation controls in this sheet; never toggle a data field.
+ if(mode==="prepare"&&all.length&&!all.some(e=>visible(e)&&!e.disabled&&!e.readOnly&&e.type!=="hidden")){
+  const tabs=[...sheet.querySelectorAll('input[type="radio"][name="attr_tab"]')].filter(e=>e.closest(".charsheet")===sheet);
+  const wanted=edit.section?.startsWith("spell-")?"spells":edit.section?"core":/^(age|height|weight|eyes|skin|hair|backstory|allies_and_organizations|treasure|other_traits|other_proficiencies)$/.test(edit.field)?"bio":/^(spellcasting_ability|spell_save_dc|spell_attack_bonus|lvl[1-9]_slots_(?:total|expended))$/.test(edit.field)?"spells":"core";
+  const t=tabs.filter(e=>e.value===wanted&&!e.disabled);
+  if(t.length===1&&!t[0].checked)t[0].click();
+  all=[...sheet.querySelectorAll("input[name],textarea[name],select[name]")].filter(e=>e.closest(".charsheet")===sheet&&belongs(e));
+  if(edit.section!==null&&!all.some(e=>visible(e)&&!e.disabled&&!e.readOnly&&e.type!=="hidden")){
+   const rowOf=e=>{let p=e.parentElement;while(p&&p!==sheet){if((p.getAttribute("data-reprowid")||p.getAttribute("data-rep-row-id"))===edit.rowId)return p;p=p.parentElement;}return null;};
+   const rows=[...new Set(all.map(rowOf).filter(Boolean))];
+   const toggles=[...new Set(rows.flatMap(row=>[...row.querySelectorAll('input[type="checkbox"].options-flag,input[type="checkbox"].sheet-options-flag')]))].filter(t=>rowOf(t)&&!t.disabled);
+   if(toggles.length===1&&!toggles[0].checked)toggles[0].click();
+  }
+  all=[...sheet.querySelectorAll("input[name],textarea[name],select[name]")].filter(e=>e.closest(".charsheet")===sheet&&belongs(e));
+ }
  const editable=all.filter(e=>visible(e)&&!e.disabled&&!e.readOnly&&(!e.multiple)&&(!e.closest("[inert]"))&&(e.tagName==="TEXTAREA"||e.tagName==="SELECT"||["text","number","checkbox","radio","search","tel","email","url"].includes(e.type)));
  let e=editable.length===1?editable[0]:null;
  if(editable.length&&editable.every(x=>x.type==="radio")&&typeof expected==="string"){
@@ -62,7 +77,7 @@ function control(identity,edit,mode,expected,deadline){
   if(desired.length!==1)return fail("radio_option_not_unique");
   e=desired[0];
  }
- if(!e)return fail("control_not_unique_or_visible");
+ if(!e)return fail(all.length===0?"field_not_found":editable.length===0?"control_hidden_or_readonly":"control_ambiguous");
  const kind=e.type==="radio"?"radio":e.type==="checkbox"?"checkbox":e.tagName==="SELECT"?"select":"text";
  const read=()=>kind==="radio"?(editable.find(x=>x.checked)?.value??""):kind==="checkbox"?e.checked:e.value;
  if(read()!==expected)return fail("current_value_mismatch");
@@ -88,6 +103,10 @@ function controlRow(identity,action,mode,deadline){
  if(roots.length!==1)return fail("sheet_not_unique");
  const sheet=roots[0],groupName="repeating_"+action.section;
  const groupId=e=>e.getAttribute("data-groupname")||[...e.classList].find(c=>c===groupName)||"";
+ if(mode==="prepare"){
+  const tabs=[...sheet.querySelectorAll('input[type="radio"][name="attr_tab"]')].filter(e=>e.closest(".charsheet")===sheet&&e.value===(action.section.startsWith("spell-")?"spells":"core")&&!e.disabled);
+  if(tabs.length===1&&!tabs[0].checked)tabs[0].click();
+ }
  const groups=[...sheet.querySelectorAll(".repcontainer[data-groupname],.repcontainer,fieldset[class*='repeating_']")].filter(e=>groupId(e)===groupName&&visible(e)&&e.closest(".charsheet")===sheet);
  const containers=groups.filter(e=>e.classList.contains("repcontainer"));
  const g=containers.length===1?containers[0]:containers.length===0&&groups.length===1?groups[0]:null;
@@ -125,15 +144,27 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
   const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>editor(t.url));
   if(tabs.length!==1)throw Error("editor_not_unique");
   const t=tabs[0];
-  if(!t.active)throw Error("editor_not_active");
+  // Activate the editor only after the exact granted identity has been verified.
   const first=await reader.scan(t.id),i=first.resolved?.identity;
   if(!i||!identity.targetMatches(first.resolved,i))throw Error("identity");
   return {t,i};
  }
- async function verify(c,deadline,g){
-  if(clock()>=deadline||!await enabled()||!await chromeApi.permissions.contains({origins:["https://app.roll20.net/*"]})||!await chromeApi.permissions.contains({permissions:["debugger"]}))throw Error("access");
+ async function activate(c,g){
   const grant=(await store.get(KEY))[KEY],t=await chromeApi.tabs.get(c.t.id);
-  if(!grant||grant.sessionId!==g.sessionId||!t.active||t.url!==c.t.url||t.windowId!==c.t.windowId)throw Error("context");
+  if(!grant||grant.sessionId!==g.sessionId||t.url!==c.t.url||t.windowId!==c.t.windowId)throw Error("context_changed");
+  if(!t.active)await chromeApi.tabs.update(t.id,{active:true});
+  const w=await chromeApi.windows.get(t.windowId);
+  if(!w.focused)await chromeApi.windows.update(t.windowId,{focused:true});
+ }
+ async function verify(c,deadline,g){
+  if(clock()>=deadline)throw Error("command_expired");
+  if(!await enabled())throw Error("read_disabled");
+  if(!await chromeApi.permissions.contains({origins:["https://app.roll20.net/*"]}))throw Error("roll20_permission_missing");
+  if(!await chromeApi.permissions.contains({permissions:["debugger"]}))throw Error("debugger_permission_missing");
+  const grant=(await store.get(KEY))[KEY],t=await chromeApi.tabs.get(c.t.id);
+  if(!grant||grant.sessionId!==g.sessionId)throw Error("write_session_revoked");
+  if(t.url!==c.t.url||t.windowId!==c.t.windowId)throw Error("context_changed");
+  if(!t.active)throw Error("editor_not_active");
   const w=await chromeApi.windows.get(t.windowId);if(!w.focused)throw Error("window_not_focused");
   const fresh=await reader.scan(t.id),i=fresh.resolved?.identity;
   if(!identity.targetMatches(fresh.resolved,c.i)||i.frameId!==c.i.frameId||i.frameName!==c.i.frameName||i.characterName!==c.i.characterName)throw Error("identity");
@@ -158,16 +189,23 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
    const base={version:VERSION,requestId:cmd.requestId,target:cmd.target};
    const reject=error=>({...base,status:"error",data:null,error});
    const g=(await store.get(KEY))[KEY];if(!g||!match(g.target,cmd.target))return reject("write_session_missing");
-   let dbg=null,attempted=false;const results=[];
+   let dbg=null,attempted=false,phase="context";const results=[];
    try{
     const c=await context(cmd.expiresAt);
     if(!match(c.i,cmd.target)||c.t.id!==g.tabId||c.t.windowId!==g.windowId||c.t.url!==g.url||c.i.frameName!==g.frameName||c.i.characterName!==g.characterName)return reject("identity_changed");
-    await verify(c,cmd.expiresAt,g);
-    // Validate the whole batch before any edit. Visible controls only.
+    phase="activation";await activate(c,g);
+    phase="verification";await verify(c,cmd.expiresAt,g);
+    // Validate the whole batch before any edit. Exact controls; reveal only native presentation toggles.
     const rowLocate=async mode=>{const out=await chromeApi.scripting.executeScript({target:{tabId:c.t.id,frameIds:[c.i.frameId]},func:controlRow,args:[c.i,cmd.rowAction,mode,cmd.expiresAt]});return out.length===1&&out[0].frameId===c.i.frameId?out[0].result:{status:"blocked",reason:"frame"};};
-    if(rowMode){const p=await rowLocate("probe");if(p?.status!=="ready")return reject(p?.reason||"preflight_failed");}
-    else for(const e of cmd.edits){const p=await locate(c,e,"probe",e.before,cmd.expiresAt);if(p?.status!=="ready")return reject(p?.reason||"preflight_failed");}
-    dbg={tabId:c.t.id};await chromeApi.debugger.attach(dbg,"1.3");
+    phase="preflight";
+    if(rowMode){const p=await rowLocate("prepare");if(p?.status!=="ready")return reject("preflight:"+ (p?.reason||"row_unavailable"));}
+    else for(const [index,e] of cmd.edits.entries()){
+     await verify(c,cmd.expiresAt,g);
+     const p=await locate(c,e,"prepare",e.before,cmd.expiresAt);
+     if(p?.status!=="ready")return reject("preflight["+index+"]:"+ (p?.reason||"control_unavailable"));
+    }
+    phase="debugger_attach";
+    const debugTarget={tabId:c.t.id};await chromeApi.debugger.attach(debugTarget,"1.3");dbg=debugTarget;
     const send=(method,params)=>chromeApi.debugger.sendCommand(dbg,method,params);
     const key=async(key,code,vk,modifiers=0)=>{
      await send("Input.dispatchKeyEvent",{type:"rawKeyDown",key,code,windowsVirtualKeyCode:vk,modifiers});
@@ -175,7 +213,7 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
     };
     if(rowMode){
      await verify(c,cmd.expiresAt,g);
-     const p=await rowLocate("focus");if(p?.status!=="ready")return reject(p?.reason||"row_focus_failed");
+     phase="row_focus";const p=await rowLocate("focus");if(p?.status!=="ready")return reject(p?.reason||"row_focus_failed");
      await verify(c,cmd.expiresAt,g);const f=await rowLocate("focused");if(f?.status!=="ready"||!same(f.ids,p.ids))return reject("row_context_changed");
      attempted=true;await key(" ","Space",32);
      const before=f.ids;let after=null;
@@ -194,21 +232,27 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
     }
     for(const e of cmd.edits){
      await verify(c,cmd.expiresAt,g);
-     const p=await locate(c,e,"focus",e.before,cmd.expiresAt);if(p?.status!=="ready")throw Error("focus_failed");
+     phase="field_prepare";const ready=await locate(c,e,"prepare",e.before,cmd.expiresAt);if(ready?.status!=="ready")throw Error("field_"+(ready?.reason||"unavailable"));
+     phase="field_focus";const p=await locate(c,e,"focus",e.before,cmd.expiresAt);if(p?.status!=="ready")throw Error("field_"+(p?.reason||"focus_failed"));
      await verify(c,cmd.expiresAt,g);
-     const f=await locate(c,e,"focused",e.before,cmd.expiresAt);if(f?.status!=="ready")throw Error("focus_changed");
-     attempted=true;
+     const f=await locate(c,e,"focused",e.before,cmd.expiresAt);if(f?.status!=="ready")throw Error("field_"+(f?.reason||"focus_changed"));
+     phase="native_input";attempted=true;
      if(f.kind==="text"){await key("a","KeyA",65,2);if(e.after==="")await key("Backspace","Backspace",8);else await send("Input.insertText",{text:e.after});}
      else if(f.kind==="checkbox"||f.kind==="radio")await key(" ","Space",32);
      else if(f.kind==="select"){await key("Home","Home",36);for(let n=0;n<f.optionIndex;n++)await key("ArrowDown","ArrowDown",40);}
      await key("Tab","Tab",9);
+     phase="post_input";await new Promise(resolve=>setTimeout(resolve,350));
      await verify(c,cmd.expiresAt,g);
      const check=await locate(c,e,"probe",e.after,cmd.expiresAt);
      if(check?.status!=="ready")throw Error("native_value_not_confirmed");
      results.push({...e,status:"native_input_observed"});
     }
     return {...base,status:"ok",data:{stage:"native_input_observed",persistenceConfirmed:false,results},error:null};
-   }catch{return reject(attempted?"write_uncertain_read_before_retry":"precondition_failed");}
+   }catch(e){
+    const known=new Set(["access","editor_not_unique","editor_not_active","identity","context_changed","command_expired","read_disabled","roll20_permission_missing","debugger_permission_missing","write_session_revoked","window_not_focused","field_focus_lost","field_current_value_mismatch","field_control_not_unique_or_visible","field_control_unavailable","field_focus_failed","field_focus_changed","field_not_found","field_control_hidden_or_readonly","field_control_ambiguous","native_value_not_confirmed","row_change_not_observed","row_inspection_failed","unexpected_row_delta"]);
+    const reason=known.has(e?.message)?e.message:phase==="debugger_attach"?"debugger_attach_failed":"operation_failed";
+    return reject((attempted?"write_uncertain_read_before_retry":"precondition")+":"+phase+":"+reason);
+   }
    finally{if(dbg)try{await chromeApi.debugger.detach(dbg)}catch{}}
   })
  };
