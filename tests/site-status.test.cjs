@@ -99,3 +99,33 @@ test('rejects arbitrary tool names and arguments', async () => {
   const args = await call('tools/call', { name: 'status_conexao', arguments: { target: 'chrome' } });
   assert.equal(args.error.code, -32602);
 });
+
+test('read command is claimed once, rejects wrong target and is collected once by owner', async t=>{
+ const env=environment(t);
+ const {code}=await (await post(env,'issue',{}, {...identity,Origin:origin})).json();
+ const {deviceId,token}=await (await post(env,'pair',{code})).json();
+ const auth={...identity,Authorization:'Bearer '+token};
+ const target={campaignId:'fixture-game',characterId:'fixture-character'};
+ const enqueue=()=>call('tools/call',{name:'solicitar_leitura_ficha',arguments:target},env);
+ assert.equal((await enqueue()).result.structuredContent.reason,'device_offline');
+ await post(env,'heartbeat',{deviceId},auth);
+ const queued=(await enqueue()).result.structuredContent;
+ assert.equal(queued.status,'queued');
+ assert.equal((await enqueue()).result.structuredContent.reason,'command_busy');
+ assert.equal((await post(env,'command-poll',{deviceId},{Authorization:auth.Authorization})).status,401);
+ assert.equal((await post(env,'command-poll',{deviceId},{...identity,Authorization:'Bearer '+'a'.repeat(64)})).status,401);
+ const polls=await Promise.all([post(env,'command-poll',{deviceId},auth),post(env,'command-poll',{deviceId},auth)]);
+ const commands=await Promise.all(polls.map(r=>r.json()));
+ assert.equal(commands.filter(r=>r.command).length,1);
+ const command=commands.find(r=>r.command).command;
+ assert.equal(command.type,'read_open_sheet');assert.deepEqual(command.target,target);assert.equal(command.requestId,queued.requestId);
+ const collect=(headers=identity)=>call('tools/call',{name:'obter_leitura_ficha',arguments:{requestId:queued.requestId}},env,headers);
+ assert.equal((await collect()).result.structuredContent.status,'claimed');
+ const result={version:command.version,requestId:command.requestId,target,status:'ok',error:null,data:{schemaVersion:'0.3.0',identity:target,coverage:{status:'partial'},sections:{},repeated:{}}};
+ assert.equal((await post(env,'command-result',{deviceId,result:{...result,target:{...target,characterId:'other'}}},auth)).status,400);
+ assert.equal((await post(env,'command-result',{deviceId,result},auth)).status,200);
+ assert.equal((await post(env,'command-result',{deviceId,result},auth)).status,409);
+ assert.equal((await collect({})).result.isError,true);
+ assert.deepEqual((await collect()).result.structuredContent.result,result);
+ assert.equal((await collect()).result.structuredContent.status,'not_available');
+});
