@@ -1,5 +1,6 @@
 // Single command slot, bound atomically to the active device in pairing_state.
-// No write commands. Result retained only until consumed or expiration cleanup.
+// Read and typed edit commands. Result retained until collected or expired.
+import { validEdits } from './edit-contract.mjs';
 const VERSION="r20-bridge-1",TTL=60000,RESULT_TTL=60000,MAX_BYTES=128*1024;
 const id=x=>typeof x==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(x);
 const uuid=x=>typeof x==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(x);
@@ -20,13 +21,14 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
  const authenticate=async (deviceId,token)=>{if(!uuid(deviceId)||typeof token!=="string"||! /^[0-9a-f]{64}$/.test(token))throw fail("unauthorized");return {deviceId,tokenHash:await hash(token)};};
  const guard=(s,now,a)=>{const d=s.device;if(!d||d.id!==a.deviceId||d.tokenHash!==a.tokenHash||d.expiresAt<=now)throw fail("unauthorized");};
  return {
-  enqueue(owner,target,writeRowId=null){
-   if(!targetOk(target)||writeRowId!==null&&!id(writeRowId))throw fail("invalid_target");
+  enqueue(owner,target,edits=null){
+   if(!targetOk(target))throw fail("invalid_target");
+   if(edits!==null&&!validEdits(edits))throw fail("invalid_edits");
    const requestId=makeId();if(!uuid(requestId))throw fail("invalid_request_id");
    return tx(owner,(s,now)=>{
     const d=s.device;if(!d||d.expiresAt<=now||!Number.isSafeInteger(d.lastSeen)||d.lastSeen>now||now-d.lastSeen>90000)throw fail("device_offline");
     if(s.command)throw fail("command_busy");
-    const command={version:VERSION,requestId,type:writeRowId===null?"read_open_sheet":"fill_backpack_weight",target,...(writeRowId===null?{}:{rowId:writeRowId}),issuedAt:now,expiresAt:now+TTL};
+    const command={version:VERSION,requestId,type:edits===null?"read_open_sheet":"edit_sheet_fields",target,...(edits===null?{}:{edits}),issuedAt:now,expiresAt:now+(edits===null?TTL:120000)};
     return {state:{...s,command:{phase:"queued",deviceId:d.id,command}},result:{status:"queued",requestId,expiresAt:command.expiresAt}};
    });
   },
@@ -45,8 +47,8 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
     if(!exact(result,["version","requestId","status","target","data","error"])||result.version!==VERSION||result.requestId!==cmd.requestId||!same(result.target,cmd.target)||!["ok","unavailable","identity_mismatch","ambiguous","error"].includes(result.status))throw fail("invalid_result");
     if(result.status==="ok"){
      const d=result.data;
-     if(cmd.type==="fill_backpack_weight"){
-      if(result.error!==null||!exact(d,["rowId","itemName","before","after","unit","stage","persistenceConfirmed"])||d.rowId!==cmd.rowId||d.itemName!=="Mochila"||d.before!==""||d.after!=="5"||d.unit!=="lb"||d.stage!=="dom_updated"||d.persistenceConfirmed!==false)throw fail("invalid_result");
+     if(cmd.type==="edit_sheet_fields"){
+      if(result.error!==null||!exact(d,["stage","persistenceConfirmed","results"])||d.stage!=="native_input_observed"||d.persistenceConfirmed!==false||!Array.isArray(d.results)||d.results.length!==cmd.edits.length||d.results.some((v,i)=>!exact(v,["section","rowId","field","before","after","status"])||v.status!=="native_input_observed"||Object.keys(cmd.edits[i]).some(k=>JSON.stringify(v[k])!==JSON.stringify(cmd.edits[i][k]))))throw fail("invalid_result");
      }else if(result.error!==null||!object(d)||d.schemaVersion!=="0.3.0"||d.identity?.campaignId!==cmd.target.campaignId||d.identity?.characterId!==cmd.target.characterId||d.coverage?.status!=="partial"||!object(d.sections)||!object(d.repeated)||new TextEncoder().encode(JSON.stringify(d)).byteLength>MAX_BYTES)throw fail("invalid_result");
     }else if(result.data!==null||typeof result.error!=="string"||!result.error.length||result.error.length>200)throw fail("invalid_result");
     return {state:{...s,command:{...c,phase:"completed",result,retainUntil:now+RESULT_TTL}},result:{accepted:true}};
