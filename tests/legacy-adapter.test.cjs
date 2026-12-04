@@ -2,7 +2,7 @@ const test=require("node:test"),assert=require("node:assert/strict"),vm=require(
 const {control,controlRow}=require("../extension/general-write.js");
 // Minimal deterministic DOM fixture: models the published Legacy sibling flags,
 // repeating rows and CSS hit-test results; not a replacement for real Chrome.
-function fixture({obstruction="center",hidden=false,section="inventory",field="itemweight",qualified=false,page="core",tab="core",normalizedFlag=false,adjacentControls=false,wrongControls=false,buttonTag="button",mirror=false}={}){
+function fixture({obstruction="center",hidden=false,section="inventory",field="itemweight",qualified=false,page="core",tab="core",normalizedFlag=false,adjacentControls=false,wrongControls=false,buttonTag="button",mirror=false,duplicateControls=false}={}){
  const rect={left:100,right:140,top:100,bottom:120,width:40,height:20};
  function matches(node,selector){
   return selector.split(",").some(raw=>{
@@ -49,7 +49,7 @@ function fixture({obstruction="center",hidden=false,section="inventory",field="i
  const controls=node("div","repcontrol",adjacentControls?{}:{"data-groupname":wrongControls?"repeating_other":"repeating_"+section},pg);
  const add=node(buttonTag,"repcontrol_add",{},controls);
  const otherGroup=node("div","repcontainer",{"data-groupname":"repeating_other"},pg);
- const otherControl=node("div","repcontrol",{},pg);const otherAdd=node("button","repcontrol_add",{},otherControl);
+ const otherControl=node("div","repcontrol",duplicateControls?{"data-groupname":"repeating_"+section}:{},pg);const otherAdd=node("button","repcontrol_add",{},otherControl);
  const unrelated=node("input","sheet-"+flagName,{name:"attr_"+flagName,type:"checkbox"},wrong);
  const adjacent=node("input","",{name:"attr_"+field},wrong);adjacent.value="99";
  const doc={querySelectorAll:s=>[...(root.matches(s)?[root]:[]),...root.querySelectorAll(s)],activeElement:null,hasFocus:()=>true,
@@ -102,4 +102,9 @@ test("native add control may be unlabelled next sibling or labelled anchor",()=>
 test("repeating add never targets adjacent different group or foreign hit",()=>{
  const f=fixture({wrongControls:true,obstruction:"row"});assert.equal(f.rowProbe("prepare").reason,"row_controls_not_found");
  const g=fixture({adjacentControls:true,obstruction:"wrongrow"});assert.equal(g.rowProbe("point").reason,"row_pointer_obstructed");assert.equal(g.otherAdd.clicks,undefined);
+});
+
+test("live adjacent repeating control wins over duplicated same-group labels elsewhere",()=>{
+ const f=fixture({adjacentControls:true,duplicateControls:true,obstruction:"row",section:"proficiencies",field:"name"});
+ assert.equal(f.rowProbe("prepare").status,"ready");assert.equal(f.rowProbe("point").status,"ready");assert.equal(f.otherAdd.clicks,undefined);
 });
