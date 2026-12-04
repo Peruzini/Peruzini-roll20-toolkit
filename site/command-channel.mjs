@@ -1,7 +1,7 @@
 // Durable FIFO per authenticated device. Exactly one in-flight mutation; no re-delivery of claimed commands.
 // Results are repeat-readable for a bounded retention period; expiry is an explicit terminal outcome.
 import { validEdits, validRowAction } from './edit-contract.mjs';
-const VERSION="r20-bridge-1",TTL=60000,RESULT_TTL=30*60000,MAX_BYTES=128*1024,MAX_RECORDS=8,MAX_PENDING=4;
+const VERSION="r20-bridge-1",TTL=60000,RESULT_TTL=30*60000,MAX_BYTES=128*1024,MAX_RECORDS=128,MAX_PENDING=4,MAX_STATE_BYTES=1500000,RESULT_RESERVE=MAX_BYTES+8192;
 const id=x=>typeof x==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(x);
 const uuid=x=>typeof x==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(x);
 const object=x=>!!x&&typeof x==="object"&&!Array.isArray(x);
@@ -11,6 +11,7 @@ const same=(a,b)=>targetOk(a)&&targetOk(b)&&a.campaignId===b.campaignId&&a.chara
 const fail=code=>Object.assign(Error(code),{code});
 const hash=async x=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(x))),b=>b.toString(16).padStart(2,"0")).join("");
 const writeType=t=>["edit_sheet_fields","manage_sheet_row","fill_backpack_weight"].includes(t);
+const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).byteLength;
 const terminal=c=>["completed","expired_unclaimed","expired_claimed"].includes(c.phase);
 const records=s=>Array.isArray(s.commands)?s.commands:s.command?[s.command]:[];
 export function pruneCommand(s,now){
@@ -35,7 +36,7 @@ function put(s,c){return withRecords(s,records(s).map(x=>x.command.requestId===c
 function diagnostic(s,now){
  const list=records(s),d=s.device;
  return {queued:list.filter(c=>c.phase==="queued").length,claimed:list.filter(c=>c.phase==="claimed").length,
-  retained:list.filter(terminal).length,capacity:MAX_RECORDS,
+  retained:list.filter(terminal).length,capacity:MAX_RECORDS,storageBytes:bytes(s),storageLimitBytes:MAX_STATE_BYTES,
   lastPoll:Number.isSafeInteger(d?.lastPoll)?new Date(d.lastPoll).toISOString():null,
   lastClaim:Number.isSafeInteger(d?.lastClaim)?new Date(d.lastClaim).toISOString():null,
   lastResult:Number.isSafeInteger(d?.lastResult)?new Date(d.lastResult).toISOString():null,
@@ -57,7 +58,10 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
     if(list.filter(c=>!terminal(c)).length>=MAX_PENDING)throw fail("command_busy");
     if(list.some(c=>c.command.requestId===requestId))throw fail("invalid_request_id");
     const command={version:VERSION,requestId,type:rowAction!==null?"manage_sheet_row":edits===null?"read_open_sheet":"edit_sheet_fields",target,...(edits===null?{}:{edits}),...(rowAction===null?{}:{rowAction}),issuedAt:now,expiresAt:now+(edits===null&&rowAction===null?TTL:120000)};
-    return {state:withRecords(s,[...list,{phase:"queued",deviceId:d.id,command}]),result:{status:"queued",requestId,expiresAt:command.expiresAt,position:list.filter(c=>!terminal(c)).length+1}};
+    const next=withRecords(s,[...list,{phase:"queued",deviceId:d.id,command}]);
+    const reserved=records(next).filter(c=>!terminal(c)||c.phase==="expired_claimed").length*RESULT_RESERVE;
+    if(bytes(next)+reserved>MAX_STATE_BYTES)throw fail("queue_capacity");
+    return {state:next,result:{status:"queued",requestId,expiresAt:command.expiresAt,position:list.filter(c=>!terminal(c)).length+1}};
    });
   },
   async poll(owner,deviceId,token,{recordContact=true}={}){
