@@ -40,6 +40,7 @@ function diagnostic(s,now){
   lastPoll:Number.isSafeInteger(d?.lastPoll)?new Date(d.lastPoll).toISOString():null,
   lastClaim:Number.isSafeInteger(d?.lastClaim)?new Date(d.lastClaim).toISOString():null,
   lastResult:Number.isSafeInteger(d?.lastResult)?new Date(d.lastResult).toISOString():null,
+  consumerReport:d?.consumerReport??null,
   consumer:Number.isSafeInteger(d?.lastPoll)&&now-d.lastPoll<=45000?"active":"not_observed"};
 }
 export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.randomUUID()}){
