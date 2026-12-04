@@ -65,15 +65,16 @@ function control(identity,edit,mode,expected,deadline){
   // sibling panel containing the target (the actual Legacy CSS relationship).
   const out=[];
   for(let p=e.parentElement;p&&p!==sheet;p=p.parentElement){
-   const before=[...p.parentElement?.children??[]].slice(0,[...p.parentElement?.children??[]].indexOf(p));
+   const siblings=Array.from(p.parentElement?.children??[]),at=siblings.indexOf(p);
+   const before=at<0?[]:siblings.slice(0,at);
    for(const t of before){
     if(t.tagName!=="INPUT"||t.type!=="checkbox"||t.disabled||t.closest(".charsheet")!==sheet)continue;
     const cls=c=>t.classList.contains(c)||t.classList.contains("sheet-"+c);
     const panel=c=>p.classList.contains(c)||p.classList.contains("sheet-"+c);
-    const name=t.name;
-    if((cls("inventorysubflag")&&name==="attr_inventorysubflag"&&panel("subitem"))||
-       (cls("options-flag")&&name==="attr_options-flag"&&panel("options"))||
-       (cls("details-flag")&&name==="attr_details-flag"&&(panel("details")||panel("wrapper")))){
+    const isFlag=n=>t.name==="attr_"+n||edit.section!==null&&t.name==="attr_repeating_"+edit.section+"_"+edit.rowId+"_"+n;
+    if((cls("inventorysubflag")&&isFlag("inventorysubflag")&&panel("subitem"))||
+       (cls("options-flag")&&isFlag("options-flag")&&panel("options"))||
+       (cls("details-flag")&&isFlag("details-flag")&&(panel("details")||panel("wrapper")))){
       if(edit.rowId!==null){
        const row=t.closest("[data-reprowid],[data-rep-row-id]");
        if(!row||(row.getAttribute("data-reprowid")||row.getAttribute("data-rep-row-id"))!==edit.rowId)continue;
@@ -249,7 +250,7 @@ function mapFramePoint(identity,p){
 }
 function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
  const KEY="peruziniGeneralWriteSession",store=chromeApi.storage.session;
- let flight=Promise.resolve();const serial=fn=>{const p=flight.then(fn,fn);flight=p.catch(()=>{});return p;};
+ let flight=Promise.resolve(),lastDiagnostic=null;const serial=fn=>{const p=flight.then(fn,fn);flight=p.catch(()=>{});return p;};
  const editor=url=>{try{const u=new URL(url);return u.origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(u.pathname)}catch{return false}};
  const match=(a,b)=>a&&b&&a.campaignId===b.campaignId&&a.characterId===b.characterId;
  async function context(deadline){
@@ -299,6 +300,7 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
  async function clear(){await store.remove(KEY);}
  return {
   clear,
+  diagnostic:()=>lastDiagnostic?{...lastDiagnostic}:null,
   arm:()=>serial(async()=>{
    await clear();
    const c=await context(clock()+60000);
@@ -313,6 +315,13 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
    const reject=error=>({...base,status:"error",data:null,error});
    const g=(await store.get(KEY))[KEY];if(!g||!match(g.target,cmd.target))return reject("write_session_missing");
    let dbg=null,attempted=false,phase="context";const results=[];
+   lastDiagnostic=null;
+   const remember=(index,p)=>{
+    if(!p?.diagnostic)return;
+    // Sanitized class categories only; no sheet values, DOM text or credentials.
+    const d=p.diagnostic,allowed=new Set(["inventorysubflag","options_flag","details_flag","other_form_control","button","div","span","label","td","section","body","html","other","none"]);
+    lastDiagnostic={index,reason:p.reason??"accessible",hits:Array.isArray(d.hits)?d.hits.filter(h=>allowed.has(h)).slice(0,12):[],accessibleSamples:Number.isInteger(d.accessibleSamples)?d.accessibleSamples:0};
+   };
    try{
     const c=await context(cmd.expiresAt);
     if(!match(c.i,cmd.target)||c.t.id!==g.tabId||c.t.windowId!==g.windowId||c.t.url!==g.url||c.i.frameName!==g.frameName||c.i.characterName!==g.characterName)return reject("identity_changed");
@@ -321,11 +330,18 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
     // Validate the whole batch before any edit. Exact controls; reveal only native presentation toggles.
     const rowLocate=async mode=>{const out=await chromeApi.scripting.executeScript({target:{tabId:c.t.id,frameIds:[c.i.frameId]},func:controlRow,args:[c.i,cmd.rowAction,mode,cmd.expiresAt]});return out.length===1&&out[0].frameId===c.i.frameId?out[0].result:{status:"blocked",reason:"frame"};};
     phase="preflight";
-    if(rowMode){const p=await rowLocate("prepare");if(p?.status!=="ready")return reject("preflight:"+ (p?.reason||"row_unavailable"));}
+    if(rowMode){
+     const p=await rowLocate("prepare");if(p?.status!=="ready")return reject("preflight:"+ (p?.reason||"row_unavailable"));
+     const q=await rowLocate("point");if(q?.status!=="ready")return reject("preflight:"+(q?.reason||"row_pointer_failed"));
+     await pointer(c,q.point);
+    }
     else for(const [index,e] of cmd.edits.entries()){
      await verify(c,cmd.expiresAt,g);
      const p=await locate(c,e,"prepare",e.before,cmd.expiresAt);
      if(p?.status!=="ready")return reject("preflight["+index+"]:"+ (p?.reason||"control_unavailable"));
+     const q=await locate(c,e,"point",e.before,cmd.expiresAt);remember(index,q);
+     if(q?.status!=="ready")return reject("preflight["+index+"]:"+(q?.reason||"pointer_failed"));
+     await pointer(c,q.point);
     }
     phase="debugger_attach";
     const debugTarget={tabId:c.t.id};await chromeApi.debugger.attach(debugTarget,"1.3");dbg=debugTarget;
@@ -344,6 +360,7 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
      const mapped=await pointer(c,p.point);
      const f=await rowLocate("point");if(f?.status!=="ready"||!same(f.ids,p.ids)||!same(f.point,p.point))return reject("row_context_changed");
      const mappedAgain=await pointer(c,f.point);if(!same(mapped,mappedAgain))return reject("row_pointer_moved");
+     await verify(c,cmd.expiresAt,g);
      phase="native_row_input";attempted=true;await click(mappedAgain);
      const before=f.ids;let after=null;
      // Read-only polling of the already identified section, never repeat the mutation.
@@ -359,15 +376,16 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
      if(a.action==="create"?(added.length!==1||removed.length!==0):(added.length!==0||removed.length!==1||removed[0]!==a.rowId))throw Error("unexpected_row_delta");
      return {...base,status:"ok",data:{stage:"native_row_change_observed",persistenceConfirmed:false,action:a.action,section:a.section,rowId:a.action==="create"?added[0]:a.rowId,beforeCount:before.length,afterCount:after.length},error:null};
     }
-    for(const e of cmd.edits){
+    for(const [index,e] of cmd.edits.entries()){
      await verify(c,cmd.expiresAt,g);
      phase="field_prepare";const ready=await locate(c,e,"prepare",e.before,cmd.expiresAt);if(ready?.status!=="ready")throw Error("field_"+(ready?.reason||"unavailable"));
      phase="field_pointer";
-     const p=await locate(c,e,"point",e.before,cmd.expiresAt);if(p?.status!=="ready")throw Error("field_"+(p?.reason||"pointer_failed"));
+     const p=await locate(c,e,"point",e.before,cmd.expiresAt);remember(index,p);if(p?.status!=="ready")throw Error("field_"+(p?.reason||"pointer_failed"));
      const mapped=await pointer(c,p.point);
      const v=await locate(c,e,"point",e.before,cmd.expiresAt);
      if(v?.status!=="ready"||!same(v.point,p.point)||v.kind!==p.kind)throw Error("field_pointer_moved");
      const mappedAgain=await pointer(c,v.point);if(!same(mapped,mappedAgain))throw Error("field_pointer_moved");
+     await verify(c,cmd.expiresAt,g);
      // A checkbox/radio click changes data immediately; text/select click merely establishes native focus.
      if(v.kind==="checkbox"||v.kind==="radio"){phase="native_input";attempted=true;await click(mappedAgain);}
      else {
