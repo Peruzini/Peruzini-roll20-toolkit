@@ -1,0 +1,28 @@
+const {test}=require("node:test"),assert=require("node:assert/strict");
+const {createReader,validCommand}=require("../extension/bridge-read.js");
+const now=1000000,target={campaignId:"fixture-game",characterId:"fixture-character"},command={version:"r20-bridge-1",requestId:"12345678-abcd-1234-abcd-123456789abc",type:"read_open_sheet",target,issuedAt:now,expiresAt:now+60000};
+const snapshot={schemaVersion:"0.3.0",identity:target,coverage:{status:"partial"},sections:{},repeated:{}};
+function setup({enabled=true,count=1,match=true,changed=false}={}){
+ let reads=0;const tab={id:1,windowId:2,url:"https://app.roll20.net/editor/"};
+ const chromeApi={permissions:{contains:async()=>true},tabs:{query:async()=>Array.from({length:count},()=>tab),get:async()=>changed?{...tab,url:"https://app.roll20.net/"}:tab}};
+ const reader={scan:async()=>({resolved:{candidateCount:1}}),read:async()=>{reads++;return snapshot}};
+ return {read:createReader({chromeApi,reader,identity:{targetMatches:()=>match},clock:()=>now,enabled:async()=>enabled}),reads:()=>reads};
+}
+test("remote reader requires explicit enable and exact identity",async()=>{
+ for(const args of [{enabled:false},{count:0},{count:2},{match:false},{changed:true}]){
+  const s=setup(args);assert.notEqual((await s.read(command)).status,"ok");assert.equal(s.reads(),0);
+ }
+ const s=setup();assert.deepEqual((await s.read(command)).data,snapshot);
+});
+test("rejects writes, extra keys and expired commands before access",async()=>{
+ const s=setup();for(const c of [{...command,type:"write"},{...command,script:"x"},{...command,expiresAt:now}]){assert.equal(validCommand(c,now),false);await assert.rejects(()=>s.read(c));}assert.equal(s.reads(),0);
+});
+test("expiry and device binding remove stale queue data",async()=>{
+ const {pruneCommand}=await import("../site/command-channel.mjs");
+ const state={device:{id:"a",expiresAt:now+120000},command:{deviceId:"a",phase:"queued",command}};
+ assert.equal(pruneCommand(state,now).command,state.command);
+ assert.equal(pruneCommand(state,now+60000).command,undefined);
+ assert.equal(pruneCommand({...state,device:{id:"b",expiresAt:now+120000}},now).command,undefined);
+ const complete={...state,command:{...state.command,phase:"completed",retainUntil:now+1000,result:{data:snapshot}}};
+ assert.equal(pruneCommand(complete,now+1000).command,undefined);
+});
