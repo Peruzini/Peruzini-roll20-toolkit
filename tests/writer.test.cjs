@@ -1,0 +1,13 @@
+const test=require("node:test"),assert=require("node:assert/strict");
+const {buildWeightBatch,applyWeightBatch}=require("../extension/writer.js");
+const target={campaignId:"game-test",characterId:"char-test"};
+const snapshot={identity:target,repeated:{equipment:{rows:[{rowId:"row-1",sourceSection:"inventory",fields:{itemname:"Bag",itemweight:""},conflicts:["equipped"]}]}}};
+const operation={module:"inventory",status:"fill",path:"inventory.bag.unitWeightLb",rowId:"row-1",before:"",after:5};
+const plan={target,operations:[operation]};
+test("only blank weights enter batch",()=>assert.deepEqual(buildWeightBatch(snapshot,plan),[{rowId:"row-1",name:"Bag",before:"",after:"5"}]));
+test("nonweight operation excluded",()=>assert.deepEqual(buildWeightBatch(snapshot,{target,operations:[{...operation,path:"inventory.bag.quantity"}]}),[]));
+test("wrong identity rejected",()=>assert.throws(()=>buildWeightBatch(snapshot,{...plan,target:{...target,characterId:"other"}})));
+test("existing weight rejected",()=>{const s=structuredClone(snapshot);s.repeated.equipment.rows[0].fields.itemweight="2";assert.throws(()=>buildWeightBatch(s,plan));});
+test("conflicting weight rejected",()=>{const s=structuredClone(snapshot);s.repeated.equipment.rows[0].conflicts.push("itemweight");assert.throws(()=>buildWeightBatch(s,plan));});
+test("wrong iframe rejected before DOM access",()=>assert.throws(()=>applyWeightBatch({defaultView:{name:"wrong"}},{characterName:"Hero",frameName:"right"},[])));
+test("duplicate operations rejected",()=>assert.throws(()=>buildWeightBatch(snapshot,{target,operations:[operation,operation]})));
