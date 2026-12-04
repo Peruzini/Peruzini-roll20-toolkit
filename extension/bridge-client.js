@@ -20,6 +20,8 @@ function createClient({origin,fetcher=fetch,clock=Date.now,credentials="omit"}){
  }
  return {
   async pair(code){if(typeof code!=="string"||!secret.test(code))throw Error("Código de pareamento inválido.");return validate(await post("pair",{code}));},
+  async poll(credential){const p=validate(credential);const value=await post("command-poll",{deviceId:p.deviceId},p.token);if(!value||!Object.hasOwn(value,"command"))throw Error("Resposta de fila inválida.");return value.command;},
+  async submit(credential,result){const p=validate(credential);const value=await post("command-result",{deviceId:p.deviceId,result},p.token);if(value?.accepted!==true)throw Error("Resultado não confirmado.");return true;},
   async heartbeat(credential){const p=validate(credential);const result=await post("heartbeat",{deviceId:p.deviceId},p.token);if(result?.connected!==true||result.expiresAt!==p.expiresAt)throw Error("Heartbeat não confirmado.");return {connected:true,expiresAt:p.expiresAt};}
  };
 }
