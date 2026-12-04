@@ -31,12 +31,14 @@ function validRowAction(a){
 function validRowCommand(c,now){
  return exact(c,["version","requestId","type","target","rowAction","issuedAt","expiresAt"])&&c.version===VERSION&&c.type==="manage_sheet_row"&&typeof c.requestId==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(c.requestId)&&exact(c.target,["campaignId","characterId"])&&id(c.target.campaignId)&&id(c.target.characterId)&&Number.isSafeInteger(c.issuedAt)&&Number.isSafeInteger(c.expiresAt)&&c.issuedAt<=now+5000&&c.expiresAt>now&&c.expiresAt>c.issuedAt&&c.expiresAt-c.issuedAt<=120000&&validRowAction(c.rowAction);
 }
-// Runs in the exact verified sheet frame. Only locates/reads/focuses an existing control.
-// Does not mutate its value; input is sent through Chrome's native keyboard protocol.
+// Legacy sheet adapter. Self-contained functions are injected into the exact isolated frame.
+ // Presentation flags may change; data values are changed only by trusted native input.
+ // A successful observed value is NOT proof of durable persistence.
 function control(identity,edit,mode,expected,deadline){
  const fail=reason=>({status:"blocked",reason});
  if(Date.now()>=deadline||window.name!==identity.frameName||!identity.characterName)return fail("context");
  const visible=e=>e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility==="visible"&&getComputedStyle(e).display!=="none";
+ const eligible=e=>!e.disabled&&!e.readOnly&&!e.multiple&&!e.closest("[inert]")&&(e.tagName==="TEXTAREA"||e.tagName==="SELECT"||["text","number","checkbox","radio","search","tel","email","url"].includes(e.type));
  const roots=[...document.querySelectorAll(".charsheet")].filter(r=>visible(r)&&[...r.querySelectorAll('[name="attr_character_name"]')].some(e=>e.closest(".charsheet")===r&&e.value===identity.characterName));
  if(roots.length!==1)return fail("sheet_not_unique");
  const sheet=roots[0],base="attr_"+edit.field.toLowerCase();
@@ -53,22 +55,53 @@ function control(identity,edit,mode,expected,deadline){
   return rid===edit.rowId&&g===edit.section;
  }
  let all=[...sheet.querySelectorAll("input[name],textarea[name],select[name]")].filter(e=>e.closest(".charsheet")===sheet&&belongs(e));
- // Only recognized presentation controls in this sheet; never toggle a data field.
- if(mode==="prepare"&&all.length&&!all.some(e=>visible(e)&&!e.disabled&&!e.readOnly&&e.type!=="hidden")){
-  const tabs=[...sheet.querySelectorAll('input[type="radio"][name="attr_tab"]')].filter(e=>e.closest(".charsheet")===sheet);
-  const wanted=edit.section?.startsWith("spell-")?"spells":edit.section?"core":/^(age|height|weight|eyes|skin|hair|backstory|allies_and_organizations|treasure|other_traits|other_proficiencies)$/.test(edit.field)?"bio":/^(spellcasting_ability|spell_save_dc|spell_attack_bonus|lvl[1-9]_slots_(?:total|expended))$/.test(edit.field)?"spells":"core";
-  const t=tabs.filter(e=>e.value===wanted&&!e.disabled);
-  if(t.length===1&&!t[0].checked)t[0].click();
-  all=[...sheet.querySelectorAll("input[name],textarea[name],select[name]")].filter(e=>e.closest(".charsheet")===sheet&&belongs(e));
-  if(edit.section!==null&&!all.some(e=>visible(e)&&!e.disabled&&!e.readOnly&&e.type!=="hidden")){
-   const rowOf=e=>{let p=e.parentElement;while(p&&p!==sheet){if((p.getAttribute("data-reprowid")||p.getAttribute("data-rep-row-id"))===edit.rowId)return p;p=p.parentElement;}return null;};
-   const rows=[...new Set(all.map(rowOf).filter(Boolean))];
-   const toggles=[...new Set(rows.flatMap(row=>[...row.querySelectorAll('input[type="checkbox"].options-flag,input[type="checkbox"].sheet-options-flag')]))].filter(t=>rowOf(t)&&!t.disabled);
-   if(toggles.length===1&&!toggles[0].checked)toggles[0].click();
+ // Resolve the real owner page and panel from the DOM, not a guessed field-name list.
+ const pageOf=e=>e.closest(".sheet-page,.page");
+ const pageKey=p=>["core","bio","spells","options"].find(k=>p.classList.contains("sheet-"+k)||p.classList.contains(k));
+ const refresh=()=>[...sheet.querySelectorAll("input[name],textarea[name],select[name]")].filter(e=>e.closest(".charsheet")===sheet&&belongs(e));
+ const tabControls=()=>[...sheet.querySelectorAll('input[type="radio"][name="attr_tab"]')].filter(t=>t.closest(".charsheet")===sheet&&!t.disabled&&(t.classList.contains("tab-button")||t.classList.contains("sheet-tab-button")));
+ function matchingFlags(e){
+  // Walk only ancestors of the requested control. A flag must govern the precise
+  // sibling panel containing the target (the actual Legacy CSS relationship).
+  const out=[];
+  for(let p=e.parentElement;p&&p!==sheet;p=p.parentElement){
+   const before=[...p.parentElement?.children??[]].slice(0,[...p.parentElement?.children??[]].indexOf(p));
+   for(const t of before){
+    if(t.tagName!=="INPUT"||t.type!=="checkbox"||t.disabled||t.closest(".charsheet")!==sheet)continue;
+    const cls=c=>t.classList.contains(c)||t.classList.contains("sheet-"+c);
+    const panel=c=>p.classList.contains(c)||p.classList.contains("sheet-"+c);
+    const name=t.name;
+    if((cls("inventorysubflag")&&name==="attr_inventorysubflag"&&panel("subitem"))||
+       (cls("options-flag")&&name==="attr_options-flag"&&panel("options"))||
+       (cls("details-flag")&&name==="attr_details-flag"&&(panel("details")||panel("wrapper")))){
+      if(edit.rowId!==null){
+       const row=t.closest("[data-reprowid],[data-rep-row-id]");
+       if(!row||(row.getAttribute("data-reprowid")||row.getAttribute("data-rep-row-id"))!==edit.rowId)continue;
+      }
+      out.push(t);
+    }
+   }
   }
-  all=[...sheet.querySelectorAll("input[name],textarea[name],select[name]")].filter(e=>e.closest(".charsheet")===sheet&&belongs(e));
+  return [...new Set(out)].reverse();
  }
- const editable=all.filter(e=>visible(e)&&!e.disabled&&!e.readOnly&&(!e.multiple)&&(!e.closest("[inert]"))&&(e.tagName==="TEXTAREA"||e.tagName==="SELECT"||["text","number","checkbox","radio","search","tel","email","url"].includes(e.type)));
+ if(mode==="prepare"&&all.length&&!all.some(e=>visible(e)&&eligible(e))){
+  const candidates=all.filter(eligible);
+  const pages=[...new Set(candidates.map(pageOf).filter(Boolean))];
+  if(pages.length===1){
+   const k=pageKey(pages[0]),tabs=tabControls().filter(t=>t.value===k);
+   if(tabs.length===1&&!tabs[0].checked)tabs[0].click();
+  }else if(pages.length>1)return fail("owner_page_ambiguous");
+  all=refresh();
+  if(!all.some(e=>visible(e)&&eligible(e))){
+   const eligibleTargets=all.filter(eligible);
+   // Ambiguous hidden controls cannot justify opening unrelated panels.
+   if(eligibleTargets.length===1){
+    for(const t of matchingFlags(eligibleTargets[0]))if(!t.checked)t.click();
+   }
+  }
+  all=refresh();
+ }
+ const editable=all.filter(e=>visible(e)&&eligible(e));
  let e=editable.length===1?editable[0]:null;
  if(editable.length&&editable.every(x=>x.type==="radio")&&typeof expected==="string"){
   const selected=editable.filter(x=>x.checked);
@@ -90,11 +123,41 @@ function control(identity,edit,mode,expected,deadline){
   if(matched.length!==1||options.some(o=>o.disabled||o.parentElement?.disabled))return fail("select_option_unavailable");
   optionIndex=matched[0].i;if(optionIndex>100)return fail("select_option_unavailable");
  }
- if(mode==="point"){
+ if(mode==="point"||mode==="diagnose"){
   e.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
-  const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
-  if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>=innerWidth||y>=innerHeight||document.elementFromPoint(x,y)!==e)return fail("control_pointer_obstructed");
-  return {status:"ready",kind,optionIndex,point:{x,y,width:innerWidth,height:innerHeight}};
+  const rect=e.getBoundingClientRect();
+  // Try the visible interior of the actual control, never a neighboring field.
+  // Center first, then horizontally and vertically distributed points.
+  const left=Math.max(0,rect.left),right=Math.min(innerWidth,rect.right),top=Math.max(0,rect.top),bottom=Math.min(innerHeight,rect.bottom);
+  const hits=[],points=[];
+  const describe=h=>{
+   if(!h)return "none";
+   const cls=c=>h.classList?.contains(c)||h.classList?.contains("sheet-"+c);
+   if(cls("inventorysubflag"))return "inventorysubflag";
+   if(cls("options-flag"))return "options_flag";
+   if(cls("details-flag"))return "details_flag";
+   if(h.matches?.("input,textarea,select"))return "other_form_control";
+   if(h.matches?.("button,[role=button]"))return "button";
+   if(h===e)return "target";
+   return ["DIV","SPAN","LABEL","TD","SECTION","BODY","HTML"].includes(h.tagName)?h.tagName.toLowerCase():"other";
+  };
+  if(right-left>1&&bottom-top>1){
+   for(const [fx,fy] of [[.5,.5],[.2,.5],[.8,.5],[.1,.5],[.9,.5],[.5,.25],[.5,.75],[.2,.25],[.8,.25],[.2,.75],[.8,.75]]){
+    const x=left+(right-left)*fx,y=top+(bottom-top)*fy;
+    const stack=document.elementsFromPoint(x,y);
+    if(stack[0]===e)points.push({x,y,width:innerWidth,height:innerHeight});
+    else hits.push(describe(stack[0]));
+   }
+  }
+  if(!points.length){
+   const reason=hits.includes("inventorysubflag")?"pointer_inventorysubflag":hits.includes("options_flag")?"pointer_options_flag":hits.includes("details_flag")?"pointer_details_flag":hits.includes("other_form_control")?"pointer_other_control":!hits.length?"pointer_outside_viewport":"pointer_overlay";
+   return {status:"blocked",reason,diagnostic:{hits:[...new Set(hits)],sampleCount:hits.length,visibleWidth:Math.max(0,right-left),visibleHeight:Math.max(0,bottom-top)}};
+  }
+  return {status:"ready",kind,optionIndex,point:points[0],diagnostic:{hits:[...new Set(hits)],sampleCount:hits.length+points.length,accessibleSamples:points.length}};
+ }
+ if(mode==="blur"){
+  if(document.activeElement===e)e.blur();
+  return {status:"ready",kind,optionIndex};
  }
  if(mode==="focus"){e.scrollIntoView({block:"nearest",inline:"nearest"});window.focus();e.focus({preventScroll:true});}
  if(mode==="focus"||mode==="focused"){
@@ -113,8 +176,13 @@ function controlRow(identity,action,mode,deadline){
  const sheet=roots[0],groupName="repeating_"+action.section;
  const groupId=e=>e.getAttribute("data-groupname")||[...e.classList].find(c=>c===groupName)||"";
  if(mode==="prepare"){
-  const tabs=[...sheet.querySelectorAll('input[type="radio"][name="attr_tab"]')].filter(e=>e.closest(".charsheet")===sheet&&e.value===(action.section.startsWith("spell-")?"spells":"core")&&!e.disabled);
-  if(tabs.length===1&&!tabs[0].checked)tabs[0].click();
+  const groupCandidates=[...sheet.querySelectorAll(".repcontainer[data-groupname],fieldset[class*='repeating_']")].filter(e=>groupId(e)===groupName&&e.closest(".charsheet")===sheet);
+  const pages=[...new Set(groupCandidates.map(e=>e.closest(".sheet-page,.page")).filter(Boolean))];
+  if(pages.length===1){
+   const key=["core","bio","spells","options"].find(k=>pages[0].classList.contains("sheet-"+k)||pages[0].classList.contains(k));
+   const tabs=[...sheet.querySelectorAll('input[type="radio"][name="attr_tab"]')].filter(e=>e.closest(".charsheet")===sheet&&e.value===key&&!e.disabled);
+   if(tabs.length===1&&!tabs[0].checked)tabs[0].click();
+  }else if(pages.length>1)return fail("owner_page_ambiguous");
  }
  const groups=[...sheet.querySelectorAll(".repcontainer[data-groupname],.repcontainer,fieldset[class*='repeating_']")].filter(e=>groupId(e)===groupName&&visible(e)&&e.closest(".charsheet")===sheet);
  const containers=groups.filter(e=>e.classList.contains("repcontainer"));
@@ -136,14 +204,24 @@ function controlRow(identity,action,mode,deadline){
   if(!anchors.length||anchors.some(e=>e.value!==action.anchorValue))return fail("anchor_mismatch");
   buttons=[...new Set(target.flatMap(e=>[...e.querySelectorAll("button.repcontrol_del")]))].filter(b=>belongs(b));
  }
- buttons=[...new Set(buttons)].filter(e=>e.tagName==="BUTTON"&&visible(e)&&!e.disabled);
+ buttons=[...new Set(buttons)].filter(e=>e.tagName==="BUTTON"&&!e.disabled);
+ if(mode==="prepare"&&action.action==="remove"&&buttons.length===1&&!visible(buttons[0])){
+  const controls=[...sheet.querySelectorAll(".repcontrol[data-groupname]")].filter(e=>groupId(e)===groupName&&e.closest(".charsheet")===sheet&&visible(e));
+  const editButtons=controls.flatMap(e=>[...e.querySelectorAll("button.repcontrol_edit")]).filter(e=>visible(e)&&!e.disabled);
+  if(editButtons.length===1)editButtons[0].click();
+ }
+ buttons=buttons.filter(visible);
  if(buttons.length!==1)return fail("row_button_not_unique_or_visible");
  const b=buttons[0];
  if(mode==="point"){
   b.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
-  const r=b.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2,hit=document.elementFromPoint(x,y);
-  if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>=innerWidth||y>=innerHeight||!(hit===b||b.contains(hit)))return fail("row_pointer_obstructed");
-  return {status:"ready",ids,point:{x,y,width:innerWidth,height:innerHeight}};
+  const r=b.getBoundingClientRect(),l=Math.max(0,r.left),t=Math.max(0,r.top),right=Math.min(innerWidth,r.right),bottom=Math.min(innerHeight,r.bottom);
+  for(const [fx,fy] of [[.5,.5],[.2,.5],[.8,.5],[.5,.25],[.5,.75]]){
+   if(right<=l||bottom<=t)break;
+   const x=l+(right-l)*fx,y=t+(bottom-t)*fy,hit=document.elementsFromPoint(x,y)[0];
+   if(hit===b||b.contains(hit))return {status:"ready",ids,point:{x,y,width:innerWidth,height:innerHeight}};
+  }
+  return fail("row_pointer_obstructed");
  }
  if(mode==="focus"){b.scrollIntoView({block:"nearest",inline:"nearest"});window.focus();b.focus({preventScroll:true});}
  if(mode==="focus"||mode==="focused"){
@@ -296,20 +374,45 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
       phase="field_click";await click(mappedAgain);
       phase="field_focus";await verify(c,cmd.expiresAt,g);
       const f=await locate(c,e,"focused",e.before,cmd.expiresAt);if(f?.status!=="ready")throw Error("field_"+(f?.reason||"focus_changed"));
-      phase="native_input";attempted=true;
-      if(f.kind==="text"){await key("a","KeyA",65,2);if(e.after==="")await key("Backspace","Backspace",8);else await send("Input.insertText",{text:e.after});}
-      else if(f.kind==="select"){await key("Home","Home",36);for(let n=0;n<f.optionIndex;n++)await key("ArrowDown","ArrowDown",40);await key("Enter","Enter",13);}
+      phase="native_input";
+      // Ensure the exact control still holds focus immediately before each data-changing input.
+      const focusCheck=async expected=>{
+       await verify(c,cmd.expiresAt,g);
+       const focused=await locate(c,e,"focused",expected,cmd.expiresAt);
+       if(focused?.status!=="ready")throw Error("field_"+(focused?.reason||"focus_changed"));
+      };
+      if(f.kind==="text"){
+       await focusCheck(e.before);
+       await key("a","KeyA",65,2);
+       await focusCheck(e.before);
+       attempted=true;
+       if(e.after==="")await key("Backspace","Backspace",8);else await send("Input.insertText",{text:e.after});
+      }
+      else if(f.kind==="select"){attempted=true;await key("Home","Home",36);for(let n=0;n<f.optionIndex;n++)await key("ArrowDown","ArrowDown",40);await key("Enter","Enter",13);}
      }
-     await key("Tab","Tab",9);
-     phase="post_input";await new Promise(resolve=>setTimeout(resolve,350));
-     await verify(c,cmd.expiresAt,g);
-     const check=await locate(c,e,"probe",e.after,cmd.expiresAt);
-     if(check?.status!=="ready")throw Error("native_value_not_confirmed");
+     phase="commit_input";
+     // Tab commits the native edit, but only from a still-verified text/select control.
+     // Checkbox/radio clicks already perform their native change; do not tab away.
+     if(v.kind==="text"||v.kind==="select"){
+      await verify(c,cmd.expiresAt,g);
+      const current=await locate(c,e,"focused",e.after,cmd.expiresAt);
+      if(current?.status!=="ready")throw Error("native_value_not_confirmed");
+      await key("Tab","Tab",9);
+     }
+     phase="post_input";
+     // Two independent observations separated by time allow workers to settle;
+     // this remains an observation, not a persisted server acknowledgement.
+     for(let n=0;n<2;n++){
+      await new Promise(resolve=>setTimeout(resolve,n?650:350));
+      await verify(c,cmd.expiresAt,g);
+      const check=await locate(c,e,"probe",e.after,cmd.expiresAt);
+      if(check?.status!=="ready")throw Error("native_value_not_confirmed");
+     }
      results.push({...e,status:"native_input_observed"});
     }
     return {...base,status:"ok",data:{stage:"native_input_observed",persistenceConfirmed:false,results},error:null};
    }catch(e){
-    const known=new Set(["access","editor_not_unique","editor_not_active","identity","context_changed","command_expired","read_disabled","roll20_permission_missing","debugger_permission_missing","write_session_revoked","window_not_focused","field_focus_lost","field_active_element_mismatch","field_document_not_focused","field_control_pointer_obstructed","field_pointer_moved","field_pointer_failed","pointer_invalid","sheet_iframe_not_unique","sheet_iframe_identity_mismatch","sheet_iframe_size_mismatch","sheet_iframe_geometry","sheet_iframe_obstructed","pointer_frame_unavailable","field_current_value_mismatch","field_control_not_unique_or_visible","field_control_unavailable","field_focus_failed","field_focus_changed","field_not_found","field_control_hidden_or_readonly","field_control_ambiguous","native_value_not_confirmed","row_change_not_observed","row_inspection_failed","unexpected_row_delta"]);
+    const known=new Set(["access","editor_not_unique","editor_not_active","identity","context_changed","command_expired","read_disabled","roll20_permission_missing","debugger_permission_missing","write_session_revoked","window_not_focused","field_focus_lost","field_active_element_mismatch","field_document_not_focused","field_control_pointer_obstructed","field_pointer_inventorysubflag","field_pointer_options_flag","field_pointer_details_flag","field_pointer_other_control","field_pointer_outside_viewport","field_pointer_overlay","field_owner_page_ambiguous","field_pointer_moved","field_pointer_failed","pointer_invalid","sheet_iframe_not_unique","sheet_iframe_identity_mismatch","sheet_iframe_size_mismatch","sheet_iframe_geometry","sheet_iframe_obstructed","pointer_frame_unavailable","field_current_value_mismatch","field_control_not_unique_or_visible","field_control_unavailable","field_focus_failed","field_focus_changed","field_not_found","field_control_hidden_or_readonly","field_control_ambiguous","native_value_not_confirmed","row_change_not_observed","row_inspection_failed","unexpected_row_delta"]);
     const reason=known.has(e?.message)?e.message:phase==="debugger_attach"?"debugger_attach_failed":"operation_failed";
     return reject((attempted?"write_uncertain_read_before_retry":"precondition")+":"+phase+":"+reason);
    }
