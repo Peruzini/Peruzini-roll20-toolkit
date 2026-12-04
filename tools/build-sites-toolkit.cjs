@@ -9,7 +9,7 @@ function build(origin,destination,source=path.resolve(__dirname,"../extension"))
  if(!relative||!relative.startsWith(".."+path.sep)&&relative!==".."&&!path.isAbsolute(relative))throw Error("Destination cannot be inside source");
  fs.cpSync(source,dest,{recursive:true,errorOnExist:true,force:false});
  const manifestPath=path.join(dest,"manifest.json"),m=JSON.parse(fs.readFileSync(manifestPath,"utf8"));
- m.version="0.9.0";m.minimum_chrome_version="120";
+ m.version="0.9.1";m.minimum_chrome_version="120";
  m.description="Roll20 Toolkit with optional authenticated private Sites pairing.";
  m.permissions=[...new Set([...m.permissions,"storage","alarms"])];
  m.optional_host_permissions=[...new Set([...m.optional_host_permissions,origin+"/*"])];
@@ -19,7 +19,7 @@ function build(origin,destination,source=path.resolve(__dirname,"../extension"))
  const panel=path.join(dest,"sidepanel.html");
  let html=fs.readFileSync(panel,"utf8");
  if(!html.includes("</main>")||!html.includes("</body>"))throw Error("Panel layout changed");
- const section='<section class="panel"><h2>5. Conexão com ChatGPT</h2><p>Gere um código no Site privado e cole somente neste painel. Nenhuma ficha é transmitida nesta versão.</p><button type="button" id="bridgeSite" class="secondary">Abrir Site privado</button><label for="bridgeCode">Código de uso único</label><input id="bridgeCode" type="password" maxlength="64" autocomplete="off" spellcheck="false"><button type="button" id="bridgePair">Parear extensão</button><button type="button" id="bridgeRefresh" class="secondary">Testar conexão</button><button type="button" id="bridgeDisconnect" class="secondary">Desconectar localmente</button><pre id="bridgeStatus" role="status" aria-live="polite"></pre><p class="hint">Para invalidar a credencial no servidor, use Revogar pareamento no Site privado.</p></section>';
+ const section='<section class="panel"><h2>5. Conexão com ChatGPT</h2><p>Gere um código no Site privado e cole somente neste painel. A leitura remota exige autorização explícita e uma ficha aberta; a escrita permanece bloqueada.</p><button type="button" id="bridgeSite" class="secondary">Abrir Site privado</button><label for="bridgeCode">Código de uso único</label><input id="bridgeCode" type="password" maxlength="64" autocomplete="off" spellcheck="false"><button type="button" id="bridgePair">Parear extensão</button><button type="button" id="bridgeRefresh" class="secondary">Testar conexão</button><button type="button" id="bridgeDisconnect" class="secondary">Desconectar localmente</button><button type="button" id="bridgeReadEnable" class="secondary">Habilitar leitura remota</button><button type="button" id="bridgeReadDisable" class="secondary">Desabilitar leitura remota</button><pre id="bridgeStatus" role="status" aria-live="polite"></pre><p class="hint">Para invalidar a credencial no servidor, use Revogar pareamento no Site privado.</p></section>';
  html=html.replace("</main>",section+"</main>").replace("</body>",'<script src="bridge-config.js"></script><script src="bridge-panel.js"></script></body>');
  fs.writeFileSync(panel,html);
  return dest;
