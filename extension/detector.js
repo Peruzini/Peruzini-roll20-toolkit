@@ -50,13 +50,16 @@
     const frameEvidence=Array.from(doc.querySelectorAll('iframe')).filter(visible).map(f=>({attributeNames:metadataNames(f),ancestorAttributeNames:[...new Set([f.parentElement,f.parentElement?.parentElement,f.closest('.ui-dialog')].flatMap(metadataNames))],dialog:!!f.closest('.ui-dialog')}));
     for (const [container, fields] of groups) {
       // Only a visible named sheet root qualifies; hidden attribute controls can establish its structure.
-      const names=new Set(controls.filter(el=>ownerOf(el)===container).map(el=>el.name));
+      const owned=controls.filter(el=>ownerOf(el)===container);
+      const names=new Set(owned.map(el=>el.name));
       const classification = classify({names:[...names]});
       if(keys.some(k=>names.has(k)))structuralGroups.push({root:container.matches('.charsheet')?'charsheet':container.matches('[data-characterid], [data-character-id]')?'character-id-container':'form',present:keys.filter(k=>names.has(k)),missing:keys.filter(k=>!names.has(k)),characterIdMarker:!!container.closest('[data-characterid], [data-character-id]'),versionMarker:!!container.closest('[data-sheet-version]')});
-      if (classification.status !== "classic-candidate" || !fields.some(el=>el.name==="attr_character_name") || !fields.some(el=>el.name==="attr_ac")) continue;
+      if (classification.status !== "classic-candidate" || !visible(container) || !fields.some(el=>/^attr_/i.test(el.name))) continue;
+      const observedNames=unique(owned.filter(el=>el.name==="attr_character_name").map(el=>el.value));
+      if(observedNames.length!==1)continue;
       const idOwner = container.closest("[data-characterid], [data-character-id]");
       const characterIds = attrs([container,idOwner],["data-characterid","data-character-id"]);
-      const characterNames = unique(fields.filter(el=>el.name==="attr_character_name").map(el=>el.value));
+      const characterNames = observedNames;
       const versionOwner = container.closest("[data-sheet-version]");
       const version = versionOwner?.getAttribute("data-sheet-version") || null;
       candidates.push({characterIds,characterNames,version});
