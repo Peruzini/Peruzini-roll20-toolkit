@@ -28,14 +28,14 @@ const commandTools = [
   },
   {
     name: 'obter_leitura_ficha',
-    description: 'Consulta o estado da leitura por requestId. Quando disponível, devolve a leitura parcial uma única vez.',
+    description: 'Consulta o estado por requestId. Resultado recuperável por 30 minutos; expired_unclaimed significa não recebido, expired_claimed significa execução não confirmada. Opcionalmente aguarda até 8 segundos.',
     inputSchema: {
       type: 'object',
-      properties: { requestId: { type: 'string', format: 'uuid' } },
+      properties: { requestId: { type: 'string', format: 'uuid' }, waitMs:{type:'integer',minimum:0,maximum:8000} },
       required: ['requestId'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
   },
 ];
 const writeTools = [
@@ -66,9 +66,9 @@ const writeTools = [
   },
   {
     name:'obter_resultado_escrita',
-    description:'Consulta o resultado da edição por requestId. Entrada nativa observada não equivale a persistência confirmada; leia novamente após reabrir a ficha.',
-    inputSchema:{type:'object',properties:{requestId:{type:'string',format:'uuid'}},required:['requestId'],additionalProperties:false},
-    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false},
+    description:'Consulta o resultado da edição por requestId, recuperável por 30 minutos. Opcionalmente aguarda até 8 segundos. expired_claimed exige leitura antes de repetir. Entrada nativa observada não equivale a persistência confirmada.',
+    inputSchema:{type:'object',properties:{requestId:{type:'string',format:'uuid'},waitMs:{type:'integer',minimum:0,maximum:8000}},required:['requestId'],additionalProperties:false},
+    annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true},
   },
 ];
 const deviceOwner = 'owner';
@@ -85,7 +85,8 @@ async function connectionStatus(request, env) {
   if (!owner) return null;
   const pairing = createPairing({ store: createD1Store(env.DB) });
   const status = await pairing.status(owner);
-  return { ...status, transporte_extensao: status.extensao_chrome === 'conectada' ? 'direto_autenticado' : 'aguardando_heartbeat' };
+  const fila=await createCommandChannel({store:createD1Store(env.DB)}).status(owner);
+  return { ...status, transporte_extensao: status.extensao_chrome === 'conectada' ? 'direto_autenticado' : 'aguardando_heartbeat', fila };
 }
 
 const noCache = { 'Cache-Control': 'no-store' };
@@ -114,8 +115,8 @@ async function handleMcp(request, env) {
     case 'tools/call': {
       const name = message.params?.name;
       if ([...commandTools,...writeTools].some(t=>t.name===name)) {
-        const args=message.params.arguments, keys=name==='solicitar_leitura_ficha'?['campaignId','characterId']:name==='editar_campos_ficha'?['campaignId','characterId','edits']:name==='gerenciar_linhas_ficha'?['campaignId','characterId','rowAction']:['requestId'];
-        if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==keys.length||keys.some(k=>k==='edits'?!Array.isArray(args[k]):k==='rowAction'?(!args[k]||typeof args[k]!=='object'||Array.isArray(args[k])):typeof args[k]!=='string'))return error(-32602,'Argumentos inválidos');
+        const args=message.params.arguments, collecting=['obter_leitura_ficha','obter_resultado_escrita'].includes(name), keys=name==='solicitar_leitura_ficha'?['campaignId','characterId']:name==='editar_campos_ficha'?['campaignId','characterId','edits']:name==='gerenciar_linhas_ficha'?['campaignId','characterId','rowAction']:Object.hasOwn(args??{},'waitMs')?['requestId','waitMs']:['requestId'];
+        if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==keys.length||keys.some(k=>k==='waitMs'?(!Number.isSafeInteger(args[k])||args[k]<0||args[k]>8000):k==='edits'?!Array.isArray(args[k]):k==='rowAction'?(!args[k]||typeof args[k]!=='object'||Array.isArray(args[k])):typeof args[k]!=='string'))return error(-32602,'Argumentos inválidos');
         const owner=ownerForRequest(request,env);
         if(!owner)return result({isError:true,content:[{type:'text',text:'Acesso reservado ao proprietário autenticado.'}]});
         try{
@@ -124,10 +125,17 @@ async function handleMcp(request, env) {
           if(name==='solicitar_leitura_ficha')response=await channel.enqueue(owner,args);
           else if(name==='editar_campos_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},args.edits);
           else if(name==='gerenciar_linhas_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},null,args.rowAction);
-          else response=await channel.collect(owner,args.requestId,name==='obter_resultado_escrita'?'write':'read_open_sheet');
+          else {
+            const expected=name==='obter_resultado_escrita'?'write':'read_open_sheet',deadline=Date.now()+(args.waitMs??0);
+            response=await channel.collect(owner,args.requestId,expected);
+            while(['queued','claimed'].includes(response.status)&&Date.now()<deadline&&!request.signal.aborted){
+              await new Promise(resolve=>setTimeout(resolve,Math.min(500,Math.max(0,deadline-Date.now()))));
+              response=await channel.collect(owner,args.requestId,expected);
+            }
+          }
           return result({content:[{type:'text',text:JSON.stringify(response)}],structuredContent:response});
         }catch(e){
-          const reason=['device_offline','command_busy','invalid_target','invalid_request_id','invalid_edits'].includes(e.code)?e.code:'service_unavailable';
+          const reason=['device_offline','command_busy','queue_capacity','invalid_target','invalid_request_id','invalid_edits'].includes(e.code)?e.code:'service_unavailable';
           return result({isError:true,content:[{type:'text',text:reason}],structuredContent:{status:'error',reason}});
         }
       }
