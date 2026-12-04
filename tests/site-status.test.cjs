@@ -34,14 +34,14 @@ async function call(method, params, env = {}, headers = identity) {
   return response.json();
 }
 
-test('discovers the protocol and exposes read-only tools and a single bounded write tool', async () => {
+test('discovers the protocol and exposes read-only tools and generic field editing', async () => {
   const { result: discovery } = await call('server/discover');
   assert.deepEqual(discovery.supportedVersions, ['2026-07-28']);
   assert.deepEqual(discovery.capabilities, { tools: {} });
   const { result: { tools } } = await call('tools/list');
-  assert.deepEqual(tools.map(({ name }) => name), ['status_conexao','solicitar_leitura_ficha','obter_leitura_ficha','solicitar_preenchimento_mochila','obter_resultado_escrita']);
-  assert.deepEqual(tools.filter(t=>t.annotations.readOnlyHint===false).map(t=>t.name),['solicitar_preenchimento_mochila']);
-  assert.ok(tools.every(t=>t.annotations.destructiveHint===false));
+  assert.deepEqual(tools.map(({ name }) => name), ['status_conexao','solicitar_leitura_ficha','obter_leitura_ficha','editar_campos_ficha','obter_resultado_escrita']);
+  assert.deepEqual(tools.filter(t=>t.annotations.readOnlyHint===false).map(t=>t.name),['editar_campos_ficha']);
+  assert.deepEqual(tools.filter(t=>t.annotations.destructiveHint===true).map(t=>t.name),['editar_campos_ficha']);
 });
 
 test('checks durable status without claiming a Chrome connection', async (t) => {
@@ -131,25 +131,26 @@ test('read command is claimed once, rejects wrong target and is collected once b
  assert.equal((await collect()).result.structuredContent.status,'not_available');
 });
 
-test('write pilot requires exact target, only fixed result and one collection', async t=>{
+test('generic native field edits require exact target, expected values and one collection', async t=>{
  const env=environment(t);
  const {code}=await (await post(env,'issue',{}, {...identity,Origin:origin})).json();
  const {deviceId,token}=await (await post(env,'pair',{code})).json();
  const auth={...identity,Authorization:'Bearer '+token};
- const target={campaignId:'fixture-game',characterId:'fixture-character'},rowId='fixture-backpack';
+ const target={campaignId:'fixture-game',characterId:'fixture-character'};
+ const edits=[{section:'inventory',rowId:'fixture-backpack',field:'itemweight',before:'',after:'5'},{section:'spell-cantrip',rowId:'fixture-spell',field:'spellrange',before:'',after:'10 ft'},{section:null,rowId:null,field:'charisma',before:'17',after:'18'}];
  await post(env,'heartbeat',{deviceId},auth);
- const enqueue=(args,headers=identity)=>call('tools/call',{name:'solicitar_preenchimento_mochila',arguments:args},env,headers);
- assert.equal((await enqueue({...target,rowId,weight:10})).error.code,-32602);
- assert.equal((await enqueue({...target,rowId},{})).result.isError,true);
- const queued=(await enqueue({...target,rowId})).result.structuredContent;
+ const enqueue=(args,headers=identity)=>call('tools/call',{name:'editar_campos_ficha',arguments:args},env,headers);
+ assert.equal((await enqueue({...target,edits,script:'x'})).error.code,-32602);
+ assert.equal((await enqueue({...target,edits},{})).result.isError,true);
+ assert.equal((await enqueue({...target,edits:[{...edits[0],field:'session_token'}]})).result.structuredContent.reason,'invalid_edits');
+ const queued=(await enqueue({...target,edits})).result.structuredContent;
  assert.equal(queued.status,'queued');
  const {command}=await (await post(env,'command-poll',{deviceId},auth)).json();
- assert.equal(command.type,'fill_backpack_weight');assert.equal(command.rowId,rowId);
+ assert.equal(command.type,'edit_sheet_fields');assert.deepEqual(command.edits,edits);
  assert.equal((await (await post(env,'command-poll',{deviceId},auth)).json()).command,null);
- const result={version:command.version,requestId:command.requestId,target,status:'ok',error:null,data:{rowId,itemName:'Mochila',before:'',after:'5',unit:'lb',stage:'dom_updated',persistenceConfirmed:false}};
- for(const patch of [{after:'10'},{rowId:'wrong'},{persistenceConfirmed:true}]){
-  assert.equal((await post(env,'command-result',{deviceId,result:{...result,data:{...result.data,...patch}}},auth)).status,400);
- }
+ const result={version:command.version,requestId:command.requestId,target,status:'ok',error:null,data:{stage:'native_input_observed',persistenceConfirmed:false,results:edits.map(e=>({...e,status:'native_input_observed'}))}};
+ assert.equal((await post(env,'command-result',{deviceId,result:{...result,data:{...result.data,persistenceConfirmed:true}}},auth)).status,400);
+ assert.equal((await post(env,'command-result',{deviceId,result:{...result,data:{...result.data,results:result.data.results.slice(0,1)}}},auth)).status,400);
  assert.equal((await post(env,'command-result',{deviceId,result},auth)).status,200);
  const collect=name=>call('tools/call',{name,arguments:{requestId:queued.requestId}},env);
  assert.equal((await collect('obter_leitura_ficha')).result.structuredContent.status,'not_available');
