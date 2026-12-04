@@ -10,7 +10,7 @@ const writeCommand=PeruziniGeneralWrite.createWriter({chromeApi:chrome,reader:Pe
 const bridgeAgent=PeruziniBridgeAgent.createAgent({chromeApi:chrome,client:bridgeClient,onHeartbeat:async credential=>{
  const command=await bridgeClient.poll(credential);
  if(command===null)return;
- const result=await (command.type==="edit_sheet_fields"?writeCommand.execute(command):readCommand(command));
+ const result=await (["edit_sheet_fields","manage_sheet_row"].includes(command.type)?writeCommand.execute(command):readCommand(command));
  if(command.type==="read_open_sheet"&&result.status==="ok"&&!await enabled())return;
  await bridgeClient.submit(credential,result);
 }});
