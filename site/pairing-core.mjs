@@ -2,6 +2,8 @@ import { pruneCommand } from './command-channel.mjs';
 // R20-MCP-03: storage-independent pairing core. Never use process memory in production.
 const TOKEN=/^[0-9a-f]{64}$/;
 const DEVICE=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const CONSUMER_STATES=new Set(["idle","polling","poll_ok","poll_failed","claimed","result_submitted","result_pending","result_unavailable","result_rejected","consumer_failed"]);
+function validConsumer(c){return c===null||!!c&&typeof c==="object"&&!Array.isArray(c)&&Object.keys(c).length===2&&CONSUMER_STATES.has(c.state)&&(c.httpStatus===null||Number.isInteger(c.httpStatus)&&c.httpStatus>=100&&c.httpStatus<=599);}
 const CODE_TTL=5*60_000, DEVICE_TTL=30*24*60*60_000, HEARTBEAT_TTL=90_000;
 const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
 const random=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
@@ -34,12 +36,13 @@ export function createPairing({store,clock=Date.now,makeToken=random,makeId=()=>
     return {state:{pairing:null,device:{id:deviceId,tokenHash,expiresAt:now+DEVICE_TTL,lastSeen:null}},result:{deviceId,token,expiresAt:now+DEVICE_TTL}};
    });
   },
-  async heartbeat(owner,deviceId,token){
+  async heartbeat(owner,deviceId,token,consumer=null){
+   if(!validConsumer(consumer))throw fail("invalid_consumer");
    if(!DEVICE.test(deviceId??"")||typeof token!=="string"||!TOKEN.test(token))throw fail("unauthorized");
    const tokenHash=await digest(token),now=clock();
    return tx(owner,s=>{
     if(!s.device||s.device.id!==deviceId||s.device.expiresAt<=now||s.device.tokenHash!==tokenHash)throw fail("unauthorized");
-    return {state:{...pruneCommand(s,now),device:{...s.device,lastSeen:now}},result:{connected:true,expiresAt:s.device.expiresAt}};
+    return {state:{...pruneCommand(s,now),device:{...s.device,lastSeen:now,...(consumer?{consumerReport:{...consumer,reportedAt:now}}:{})}},result:{connected:true,expiresAt:s.device.expiresAt}};
    });
   },
   async revoke(owner){return tx(owner,()=>({state:empty(),result:{revoked:true}}));},
