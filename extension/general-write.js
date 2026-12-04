@@ -134,7 +134,7 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
      attempted=true;
      if(f.kind==="text"){await key("a","KeyA",65,2);if(e.after==="")await key("Backspace","Backspace",8);else await send("Input.insertText",{text:e.after});}
      else if(f.kind==="checkbox"||f.kind==="radio")await key(" ","Space",32);
-     else if(f.kind==="select"){await key("Home","Home",36);for(let n=0;n<f.optionIndex;n++)await key("ArrowDown","ArrowDown",40);await key("Enter","Enter",13);}
+     else if(f.kind==="select"){await key("Home","Home",36);for(let n=0;n<f.optionIndex;n++)await key("ArrowDown","ArrowDown",40);}
      await key("Tab","Tab",9);
      await verify(c,cmd.expiresAt,g);
      const check=await locate(c,e,"probe",e.after,cmd.expiresAt);
