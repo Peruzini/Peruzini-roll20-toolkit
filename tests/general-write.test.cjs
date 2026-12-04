@@ -14,20 +14,21 @@ function setup(){
   permissions:{contains:async()=>enabled},tabs:{query:async()=>[tab],get:async()=>tab,update:async(id,p)=>{assert.equal(id,1);tab.active=p.active;activations++;}},windows:{get:async()=>({focused:windowFocused}),update:async(id,p)=>{assert.equal(id,2);if(!failActivation)windowFocused=p.focused;activations++;}},
   scripting:{executeScript:async({func,args})=>{
    const [identity,e,mode,expected]=args;
+   if(func.name==="mapFramePoint")return [{frameId:0,result:{status:"ready",x:e.x+100,y:e.y+100}}];
    let result;
    if(func.name==="controlRow"){
-    if(mode==="focus")focusRow=e;
-    result={status:"ready",ids:[...rows]};
+    if(mode==="point")focusRow=e;
+    result={status:"ready",ids:[...rows],point:{x:50,y:50,width:500,height:500}};
    }else{
-    if(mode==="focus")focused=e.field;
-    result=values.get(e.field)===expected?{status:"ready",kind:"text",optionIndex:null}:{status:"blocked",reason:"current_value_mismatch"};
+    if(mode==="point"){focused=e.field;focusRow=null;}
+    result=values.get(e.field)===expected?{status:"ready",kind:"text",optionIndex:null,point:{x:50,y:50,width:500,height:500}}:{status:"blocked",reason:"current_value_mismatch"};
    }
    return [{frameId:7,result}];
   }},
   debugger:{async attach(d){assert.equal(d.tabId,1);attached=true},async sendCommand(d,method,p){
     assert.equal(d.tabId,1);assert.ok(attached);
     if(method==="Input.insertText"){inputs++;values.set(focused,p.text)}
-    if(method==="Input.dispatchKeyEvent"&&p.type==="rawKeyDown"&&p.key===" "&&focusRow){inputs++;rows=focusRow.action==="create"?[...rows,"fixture-new"]:rows.filter(x=>x!==focusRow.rowId);}
+    if(method==="Input.dispatchMouseEvent"&&p.type==="mouseReleased"&&focusRow){inputs++;rows=focusRow.action==="create"?[...rows,"fixture-new"]:rows.filter(x=>x!==focusRow.rowId);}
    },async detach(){attached=false}}
  };
  const reader={scan:async()=>({resolved:{identity:i}})};
