@@ -3,7 +3,7 @@
 // The deployment must supply the exact HTTPS Site origin, with matching
 // Chrome host permission. This module never searches for or guesses a URL.
 const STORAGE_KEY="peruziniBridgeCredential",ALARM="peruzini-bridge-heartbeat";
-function createAgent({chromeApi,client,clock=Date.now,onHeartbeat=null}){
+function createAgent({chromeApi,client,clock=Date.now,onHeartbeat=null,getConsumerStatus=null}){
  const store=chromeApi.storage.local;
  let flight=Promise.resolve();
  // Serialize changes and heartbeat to prevent stale state from replacing a pair.
@@ -13,7 +13,7 @@ function createAgent({chromeApi,client,clock=Date.now,onHeartbeat=null}){
  async function pulse(){
   const p=await credential();if(!p)return {state:"unpaired"};
   if(p.expiresAt<=clock()){await stop();return {state:"expired"};}
-  try{await client.heartbeat(p);if(onHeartbeat){try{await onHeartbeat(p);}catch{/* No retry or sensitive logging. */}}return {state:"connected",expiresAt:p.expiresAt};}
+  try{await client.heartbeat(p,getConsumerStatus?getConsumerStatus():null);if(onHeartbeat){try{await onHeartbeat(p);}catch{/* No retry or sensitive logging. */}}return {state:"connected",expiresAt:p.expiresAt};}
   catch(e){if(e.status===401||e.status===403)return {state:"authentication_required"};return {state:"offline"};}
  }
  return {
