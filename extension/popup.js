@@ -11,8 +11,8 @@ async function scan(tabId) {
   if(top){
     try{
       const main=await chrome.scripting.executeScript({target:{tabId,frameIds:[0]},world:"MAIN",func:()=>{
-        const id=globalThis.d20?.Campaign?.id;
-        return typeof id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(id)?id:Number.isSafeInteger(id)&&id>0?String(id):null;
+        const id=globalThis.campaign_id;
+        return typeof id==="string"&&/^[1-9][0-9]{0,19}$/.test(id)?id:Number.isSafeInteger(id)&&id>0?String(id):null;
       }});
       const modelId=main[0]?.result;
       if(modelId)top.campaignIds=[...new Set([...top.campaignIds,modelId])];
