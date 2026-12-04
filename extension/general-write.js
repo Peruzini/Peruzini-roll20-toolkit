@@ -218,13 +218,19 @@ function controlRow(identity,action,mode,deadline){
  // Roll20 may generate an unlabelled .repcontrol immediately after the matching
  // .repcontainer. Accept it only by structural association, never global order.
  const controlsFor=()=>{
-  const direct=[...sheet.querySelectorAll(".repcontrol[data-groupname]")].filter(e=>belongsGroup(e)&&e.closest(".charsheet")===sheet);
-  const adjacent=[];
-  let next=g.nextElementSibling;
-  if(next?.classList.contains("repcontrol")&&(!next.hasAttribute("data-groupname")||belongsGroup(next)))adjacent.push(next);
-  const prev=g.previousElementSibling;
-  if(prev?.classList.contains("repcontrol")&&belongsGroup(prev))adjacent.push(prev);
-  return [...new Set([...direct,...adjacent])].filter(e=>e.closest(".charsheet")===sheet);
+  // The native controls immediately AFTER the exact live repcontainer own
+  // that container. The preceding controls can belong to a different rendered
+  // section, even when a hidden/template group repeats data-groupname.
+  const next=g.nextElementSibling;
+  const usable=e=>e?.classList.contains("repcontrol")&&e.closest(".charsheet")===sheet&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).display!=="none";
+  if(usable(next)&&(!next.hasAttribute("data-groupname")||belongsGroup(next)))return [next];
+  // Fallback only to a unique explicitly labelled, rendered sibling, with
+  // no intervening repeating container assigning it to another section.
+  const direct=[...sheet.querySelectorAll(".repcontrol[data-groupname]")].filter(e=>belongsGroup(e)&&usable(e)&&e.parentElement===g.parentElement);
+  return direct.filter(e=>{
+   const siblings=Array.from(g.parentElement.children),i=siblings.indexOf(g),j=siblings.indexOf(e);
+   return j>i&&!siblings.slice(i+1,j).some(x=>x.classList.contains("repcontainer")||x.classList.contains("repcontrol"));
+  });
  };
  const nativeButton=e=>["BUTTON","A","INPUT"].includes(e.tagName)&&!e.disabled&&e.getAttribute("aria-disabled")!=="true"&&(e.tagName!=="A"||["","#",null].includes(e.getAttribute("href")))&&(e.tagName!=="INPUT"||["button","submit"].includes(e.type));
  const geometric=e=>e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).display!=="none";
