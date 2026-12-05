@@ -56,6 +56,28 @@ function controlJournal(raw,mode){
   return {state:"dispatched"};
  }
  if(!owned||owned.nonce!==a.nonce||owned.characterId!==a.characterId)return fail("ownership");
+ // Bounded structural evidence only. No sheet values, text, URLs, HTML,
+ // arbitrary attribute values, other characters' details or credentials.
+ function structure(){
+  const d=owned.dialog,connected=!!d?.isConnected,matched=connected&&matchesDialog(d);
+  const base={visibleDialogs:Math.min(50,dialogs.length),allDialogs:Math.min(50,all(document,".ui-dialog").length),ownedConnected:connected,ownedVisible:connected&&visible(d),ownedIdentityMatched:matched};
+  if(!matched)return base;
+  const safeClasses=e=>String(e.getAttribute("class")??"").split(/\s+/).filter(x=>/^(?:ui-|characterviewer|character-|charsheet|sheet-|tab|dialog|bio|active|selected|hidden|minimiz|popout|window|iframe)[a-zA-Z0-9_-]{0,48}$/.test(x)).slice(0,8);
+  const tag=e=>["A","BUTTON","LI","UL","DIV","SPAN","IFRAME","SECTION","NAV"].includes(e.tagName)?e.tagName:"OTHER";
+  const marker=e=>{
+   const v=["data-tab","data-target","aria-controls","href"].map(k=>String(e.getAttribute(k)??"").trim().toLowerCase().replace(/^#/,""));
+   const keys=["charsheet","character-sheet","character_sheet","charactersheet","bio","bioinfo","attributes","attributesabilities","attributes-and-abilities"];
+   return keys.filter(k=>v.includes(k));
+  };
+  const shape=e=>({tag:tag(e),classes:safeClasses(e),visible:visible(e),tabRole:e.getAttribute("role")==="tab",selected:e.getAttribute("aria-selected")==="true",markers:marker(e),hasTabMarker:["data-tab","data-target","aria-controls"].some(k=>e.getAttribute(k)!==null)});
+  const scoped=s=>all(d,s).filter(e=>e.closest(".ui-dialog")===d);
+  const controls=scoped('a,button,[role="tab"]');
+  const tabLike=scoped('[data-tab],[data-target],[role="tab"],[role="tablist"],.characterviewer,.ui-tabs,.ui-tabs-nav,.tabs,.ui-dialog-titlebar');
+  const frames=scoped("iframe");
+  const style=getComputedStyle(d);
+  return {...base,dialog:shape(d),display:style.display==="none"?"none":"rendered",visibility:style.visibility==="visible"?"visible":"not_visible",controls:Math.min(200,controls.length),visibleControls:Math.min(200,controls.filter(visible).length),tabLike:Math.min(200,tabLike.length),frames:Math.min(50,frames.length),visibleFrames:Math.min(50,frames.filter(visible).length),tabShapes:tabLike.slice(0,16).map(shape),controlShapes:controls.slice(0,20).map(shape),frameShapes:frames.slice(0,4).map(shape)};
+ }
+ const report=state=>({state,structure:structure()});
  if(mode==="wait_closed"){
   if(!owned.closing)return fail("close_not_dispatched");
   if(dialogs.some(d=>d!==owned.dialog))return fail("foreign_dialog");
@@ -67,7 +89,7 @@ function controlJournal(raw,mode){
  }
  if(dialogs.length===0){
   if(mode==="claim"||mode==="settle"||mode==="sheet"){
-   owned.readySamples=0;return {state:"waiting"};
+   owned.readySamples=0;return report("waiting");
   }
   return fail("dialog_missing");
  }
@@ -80,7 +102,7 @@ function controlJournal(raw,mode){
  if(owned.dialog!==d||owned.closing)return fail("dialog_replaced");
  if(mode==="settle"){
   owned.readySamples=(owned.readySamples||0)+1;
-  return {state:owned.readySamples>=3?"ready":"waiting"};
+  return report(owned.readySamples>=3?"ready":"waiting");
  }
  if(mode==="verify")return {state:"ready"};
  if(mode==="sheet"){
@@ -99,12 +121,12 @@ function controlJournal(raw,mode){
   });
   // A role=tab wrapper and its single matching button are one control.
   const tabs=candidates.filter(e=>!candidates.some(c=>c!==e&&e.contains(c)));
-  if(tabs.length===0)return {state:"waiting"};
+  if(tabs.length===0)return report("waiting");
   if(tabs.length!==1)return fail("sheet_tab_ambiguous");
-  if(tabs[0].getAttribute("aria-selected")==="true"||tabs[0].parentElement?.getAttribute("aria-selected")==="true")return {state:"active"};
-  if(owned.sheetDispatched)return {state:"dispatched"};
+  if(tabs[0].getAttribute("aria-selected")==="true"||tabs[0].parentElement?.getAttribute("aria-selected")==="true")return report("active");
+  if(owned.sheetDispatched)return report("dispatched");
   if(click(tabs[0])!==true)return fail("sheet_tab_obstructed");
-  owned.sheetDispatched=true;return {state:"dispatched"};
+  owned.sheetDispatched=true;return report("dispatched");
  }
  if(mode==="close"){
   const buttons=all(d,".ui-dialog-titlebar-close").filter(e=>e.closest(".ui-dialog")===d&&visible(e)&&["A","BUTTON"].includes(e.tagName));
@@ -136,10 +158,10 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
  let busy=false,blocked=false;
  const run=async(grant,target,operation=null,commandDeadline=Infinity)=>{
   if(busy||blocked)return {state:"blocked",reason:busy?"navigator_busy":"recovery_required"};
-  busy=true;let phase="preflight",cycle="first",step="start",attempted=false,result=null,hitTest=null;const started=clock(),trace=[];
+  busy=true;let phase="preflight",cycle="first",step="start",attempted=false,result=null,hitTest=null;const started=clock(),trace=[],dialogStructure={first:{},reopen:{}};
   const mark=(next,state="enter")=>{step=next;trace.push({cycle,phase,step,state,ms:Math.max(0,Math.min(120000,clock()-started))});if(trace.length>40)trace.shift();};
   const classify=e=>{const m=String(e?.message??"");if(/^[a-z_]{1,60}$/.test(m))return m;const known=[[/frame (?:was |has been )?removed|no frame with id|frame not found/i,"frame_removed"],[/cannot access contents|missing host permission|cannot access a chrome/i,"host_access_denied"],[/extension context invalidated/i,"extension_context_invalidated"],[/Identidade não confirmada/i,"reader_identity_missing"],[/Alvo mudou durante a leitura/i,"reader_identity_changed_during"],[/Alvo mudou após leitura/i,"reader_identity_changed_after"],[/Campos indisponíveis/i,"reader_fields_unavailable"],[/Modo de ficha mudou/i,"reader_mode_changed"],[/Cannot read properties of undefined|Cannot read properties of null/i,"missing_property"],[/is not a function/i,"not_a_function"],[/not iterable/i,"not_iterable"],[/is not defined/i,"reference_missing"]];for(const [pattern,code] of known)if(pattern.test(m))return code;return ["TypeError","ReferenceError","RangeError","SyntaxError","DOMException"].includes(e?.name)?e.name.toLowerCase():"unexpected_exception";};
-  const detail=(reason)=>({cycle,phase,step,reason,trace:trace.slice(-24),...(hitTest?{hitTest}:{})});
+  const detail=(reason)=>({cycle,phase,step,reason,trace:trace.slice(-24),dialogStructure,...(hitTest?{hitTest}:{})});
   const deadline=Math.min(grant?.expiresAt??0,commandDeadline,clock()+(operation?110000:60000));
   const requireLive=async()=>{
    if(clock()>=deadline||!await enabled()||!await grantCurrent(grant))throw Error("grant_revoked_or_expired");
@@ -155,6 +177,11 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
    const r=await chromeApi.scripting.executeScript({target:{tabId:t.id,frameIds:[0]},func:controlJournal,args:[raw,mode]});
    if(r.length!==1||r[0].frameId!==0||!r[0].result)throw Error("frame_unverified");
    const v=r[0].result;
+   if(v.structure&&["settle","sheet"].includes(mode)){
+    const bucket=dialogStructure[cycle];
+    bucket[mode+"_last"]=v.structure;
+    if(v.structure.ownedVisible)bucket[mode+"_last_visible"]=v.structure;
+   }
    if(v.state==="blocked"){if(v.reason==="item_obstructed"&&v.diagnostic){const d=v.diagnostic,counts=[d.rects,d.samples,d.hits?.target,d.hits?.ancestor,d.hits?.other,d.hits?.none];if(counts.every(x=>Number.isSafeInteger(x)&&x>=0&&x<=84))hitTest={rects:d.rects,samples:d.samples,hits:{target:d.hits.target,ancestor:d.hits.ancestor,other:d.hits.other,none:d.hits.none}}}throw Error(/^[a-z_]{1,60}$/.test(v.reason)?v.reason:"native_blocked");}
    mark("dom_"+mode,v.state);return v.state;
   };
