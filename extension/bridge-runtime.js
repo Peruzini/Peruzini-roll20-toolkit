@@ -1,6 +1,6 @@
 "use strict";
 // Loaded by the packaged service worker; never by a Roll20 content script.
-importScripts("bridge-config.js","bridge-client.js","bridge-agent.js","bridge-pump.js","identity.js","exporter.js","panel-reader.js","read-selection.js","bridge-read.js","general-write.js","batch-contract.js","batch-write.js");
+importScripts("bridge-config.js","bridge-client.js","bridge-agent.js","bridge-pump.js","identity.js","exporter.js","panel-reader.js","read-selection.js","bridge-read.js","general-write.js","batch-contract.js","batch-write.js","journal-scope.js");
 const BRIDGE_ORIGIN=globalThis.PeruziniBridgeOrigin;
 const bridgeClient=PeruziniBridgeClient.createClient({origin:BRIDGE_ORIGIN,credentials:"include"});
 const READ_KEY="peruziniRemoteReadEnabled";
@@ -26,12 +26,13 @@ chrome.runtime.onInstalled.addListener(()=>{withAccess(()=>bridgeAgent.initializ
 chrome.runtime.onStartup.addListener(()=>{withAccess(()=>bridgeAgent.initialize()).catch(()=>{});});
 chrome.alarms.onAlarm.addListener(alarm=>{if(alarm.name===PeruziniBridgeAgent.ALARM)withAccess(()=>bridgeAgent.heartbeat()).catch(()=>{});});
 chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
- if(sender.id!==chrome.runtime.id||sender.url!==chrome.runtime.getURL("sidepanel.html")||!msg||typeof msg!=="object"||!["bridge_pair","bridge_status","bridge_disconnect","bridge_read_enable","bridge_read_disable","bridge_write_arm","bridge_write_cancel"].includes(msg.action))return false;
+ if(sender.id!==chrome.runtime.id||sender.url!==chrome.runtime.getURL("sidepanel.html")||!msg||typeof msg!=="object"||!["bridge_pair","bridge_status","bridge_disconnect","bridge_read_enable","bridge_read_disable","bridge_write_arm","bridge_write_cancel","bridge_journal_preview"].includes(msg.action))return false;
  const run=async()=>{
   await initialized;await startup.catch(()=>{});
   if(msg.action==="bridge_disconnect"){await chrome.storage.local.remove(READ_KEY);await writeCommand.clear();const result=await bridgeAgent.disconnect();await pump.stop();return result;}
   if(msg.action==="bridge_read_disable"){await chrome.storage.local.remove(READ_KEY);await writeCommand.clear();return {state:"read_disabled"};}
   if(msg.action==="bridge_write_cancel"){await writeCommand.clear();return {state:"write_cancelled"};}
+  if(msg.action==="bridge_journal_preview"){if(!await permission())return {state:"permission_required"};return PeruziniJournalScope.preview({chromeApi:chrome,enabled});}
   if(msg.action==="bridge_write_arm"){if(!await permission()||!await enabled())return {state:"permission_required"};return writeCommand.arm();}
   if(msg.action==="bridge_read_enable"){
    if(!await permission()||!await chrome.permissions.contains({origins:["https://app.roll20.net/*"]}))return {state:"permission_required"};

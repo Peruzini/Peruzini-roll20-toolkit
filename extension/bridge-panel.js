@@ -22,6 +22,8 @@
  $("bridgeReadDisable").addEventListener("click",()=>run(()=>chrome.runtime.sendMessage({action:"bridge_read_disable"})));
  $("bridgeWriteArm").addEventListener("click",()=>run(()=>chrome.runtime.sendMessage({action:"bridge_write_arm"})));
  $("bridgeWriteCancel").addEventListener("click",()=>run(()=>chrome.runtime.sendMessage({action:"bridge_write_cancel"})));
+ const journal=$("bridgeJournalPreview"),journalOutput=$("bridgeJournalOutput");
+ if(journal&&journalOutput)journal.addEventListener("click",async()=>{journal.disabled=true;journalOutput.textContent="Consultando pasta autorizada...";try{const p=await chrome.runtime.sendMessage({action:"bridge_journal_preview"});journalOutput.textContent=p?.state==="journal_preview"?p.folderName+" — "+p.members.length+" fichas elegíveis\\n"+p.members.map(m=>m.characterName+" ["+m.characterId+"]").join("\\n"):"Inventário bloqueado: "+(p?.reason||p?.state||"indisponível");}catch{journalOutput.textContent="Inventário indisponível.";}finally{journal.disabled=false;}});
  $("bridgeSite").addEventListener("click",()=>chrome.tabs.create({url:origin+"/"}));
  run(()=>chrome.runtime.sendMessage({action:"bridge_status"}));
 })();
