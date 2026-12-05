@@ -142,6 +142,17 @@ function control(identity,edit,mode,expected,deadline){
   all=refresh();
  }
  const editable=all.filter(e=>visible(e)&&eligible(e));
+ // A committed NPC control may collapse during a Sheet Worker rerender.
+ // Read-only probe can observe a unique editable DOM control even if its
+ // presentation is hidden; never use this exception for input or focus.
+ if(mode==="probe"&&actualMode==="npc"&&editable.length===0){
+  const candidates=all.filter(eligible);
+  if(candidates.length===1){
+   const candidate=candidates[0];
+   const value=candidate.type==="checkbox"?candidate.checked:candidate.value;
+   if(value===expected)return {status:"ready",kind:candidate.type==="checkbox"?"checkbox":candidate.tagName==="SELECT"?"select":"text",optionIndex:null};
+  }
+ }
  let e=editable.length===1?editable[0]:null;
  if(editable.length&&editable.every(x=>x.type==="radio")&&typeof expected==="string"){
   const selected=editable.filter(x=>x.checked);
@@ -460,7 +471,14 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
      await verify(c,cmd.expiresAt,g);
      const p=await locate(c,e,"prepare",e.before,cmd.expiresAt);
      if(p?.status!=="ready"){remember(index,p);return reject("preflight["+index+"]:"+ (p?.reason||"control_unavailable"));}
-     const q=await locate(c,e,"point",e.before,cmd.expiresAt);remember(index,q);
+     let q=await locate(c,e,"point",e.before,cmd.expiresAt);remember(index,q);
+     // Bounded read-only re-sampling after native dialog transition. No
+     // clicks or weakening of hit-testing; verify the exact identity each time.
+     if(c.i.sheetMode==="npc")for(let retry=0;retry<3&&q?.reason==="pointer_overlay";retry++){
+      await new Promise(resolve=>setTimeout(resolve,250*(retry+1)));
+      await verify(c,cmd.expiresAt,g);
+      q=await locate(c,e,"point",e.before,cmd.expiresAt);remember(index,q);
+     }
      if(q?.status!=="ready")return reject("preflight["+index+"]:"+(q?.reason||"pointer_failed"));
      await pointer(c,q.point);
     }
@@ -543,8 +561,13 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
      if(v.kind==="text"||v.kind==="select"){
       await verify(c,cmd.expiresAt,g);
       const current=await locate(c,e,"focused",e.after,cmd.expiresAt);
-      if(current?.status!=="ready")throw Error("native_value_not_confirmed");
-      await key("Tab","Tab",9);
+      if(current?.status==="ready")await key("Tab","Tab",9);
+      else {
+       // A rerender can remove focus after native input. Never send Tab
+       // to a different control. Accept only exact readback, then confirm below.
+       const observed=await locate(c,e,"probe",e.after,cmd.expiresAt);
+       if(observed?.status!=="ready")throw Error("native_value_not_confirmed");
+      }
      }
      phase="post_input";
      // Two independent observations separated by time allow workers to settle;

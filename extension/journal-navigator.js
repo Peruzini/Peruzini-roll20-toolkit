@@ -199,8 +199,14 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
    const checkedScan=async()=>{const s=await scan();if(s.resolved?.candidateCount>1||(s.resolved?.identity&&!correct(s)))throw Error("identity_mismatch");return s;};
    // Roll20 can reopen directly on the last-used Character Sheet tab.
    // A complete verified NPC identity is stronger than a tab selector.
+   const stable=async()=>{
+    // Even a resolved identity can precede the dialog's final layout.
+    // Guard every sample, keep ownership, and do not open another dialog.
+    for(let n=0;n<3;n++){await sleep(350);await assertSheet(token);}
+    return assertSheet(token);
+   };
    const initial=await checkedScan();
-   if(correct(initial))return assertSheet(token);
+   if(correct(initial))return stable();
    let dispatched=false,ready=false;
    for(let n=0;n<12&&clock()<deadline;n++){
     const current=await checkedScan();if(correct(current)){ready=true;break}
@@ -212,7 +218,7 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
    if(!ready&&!dispatched)throw Error("sheet_tab_absent");
    if(!ready)await poll(checkedScan,correct);
    phase="settle";await poll(()=>call("settle",token),x=>x==="ready");
-   phase="sheet";return assertSheet(token);
+   phase="sheet";return stable();
   };
   const read=async token=>{
    phase="read";const t=await requireLive(),s=await assertSheet(token);

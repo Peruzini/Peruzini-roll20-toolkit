@@ -44,6 +44,19 @@ function assemble(snapshot, resolved, selection=null) {
   const groups=npc?Object.fromEntries(["spells",...Object.values(npcGroups)].map(k=>[k,new Map()])):{attacks:new Map(),equipment:new Map(),spells:new Map(),features:new Map(),proficiencies:new Map(),resources:new Map()};
   const sectionMap=npc?{...npcGroups,spell:"spells"}:{attack:"attacks",inventory:"equipment",traits:"features",proficiencies:"proficiencies",resource:"resources",spell:"spells"};
   const rowConflicts=[];
+  // Classic NPC action checkbox and its hidden persistence mirrors have the
+  // same name. Only a unique, typed editable checkbox is authoritative.
+  const attackControls=new Map();
+  if(npc)for(const f of fields){
+    if(f.name!=="attr_attack_flag"||!Object.hasOwn(npcGroups,f.section)||!f.rowId)continue;
+    const k=f.section+":"+f.rowId;
+    const list=attackControls.get(k)||[];list.push(f);attackControls.set(k,list);
+  }
+  const attackCheckboxes=new Map();
+  for(const [k,list] of attackControls){
+    const boxes=list.filter(f=>f.control?.type==="checkbox"&&f.control.editable===true&&typeof f.value?.checked==="boolean");
+    if(boxes.length===1&&list.every(f=>f===boxes[0]||f.control?.type==="hidden"&&f.control.editable===false))attackCheckboxes.set(k,boxes[0]);
+  }
   for(const f of fields){
     const m=/^spell-(cantrip|[1-9])$/.exec(f.section||"");
     const group=m?"spells":Object.hasOwn(sectionMap,f.section)?sectionMap[f.section]:null;
@@ -51,6 +64,7 @@ function assemble(snapshot, resolved, selection=null) {
     const key=f.section+":"+f.rowId;
     const row=groups[group].get(key)||{rowId:f.rowId,sourceSection:f.section,fields:Object.create(null),conflicts:[]};
     const name=f.name.slice(5);
+    if(name==="attack_flag"&&attackCheckboxes.has(key)&&f!==attackCheckboxes.get(key))continue;
     if(Object.hasOwn(row.fields,name)&&!same(row.fields[name],f.value)){row.fields[name]=null;if(!row.conflicts.includes(name)){row.conflicts.push(name);rowConflicts.push(key+":"+name);}}
     else if(!row.conflicts.includes(name))row.fields[name]=f.value;
     groups[group].set(key,row);

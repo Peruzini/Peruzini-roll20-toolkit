@@ -63,12 +63,23 @@ function createBatchWriter({writer,readCommand,clock=Date.now}){
      if(before!==after)edits.push({section:r.section,rowId,field,before,after});
     }
     phase="fill";
-    if(edits.length){
-     // Mark recovery uncertain before native input; even a failed fill may have changed fields.
+    // Activate a native attack before preflighting dependent controls. Each
+    // stage is checked against the exact row and existing grant; never resend.
+    const activate=edits.filter(e=>e.field==="attack_flag"&&e.after===true&&r.section.startsWith("npcaction")||e.field==="attack_flag"&&e.after===true&&["npcbonusaction","npcreaction"].includes(r.section));
+    const stages=activate.length?[activate,edits.filter(e=>!activate.includes(e))]:[edits];
+    for(const stage of stages){
+     if(!stage.length)continue;
+     if(await writer.sessionMarker(cmd.target)!==session||clock()>=cmd.expiresAt)throw Error("session_or_deadline");
      attempted=true;
-     const filled=await writer.execute(sub("edit_sheet_fields",{edits},120000),{session});
+     const filled=await writer.execute(sub("edit_sheet_fields",{edits:stage},120000),{session});
      if(filled?.status!=="ok"){
       const detail=typeof filled?.error==="string"&&/^(?:preflight\[\d{1,2}\]:[a-z_]+(?::[a-z0-9_]+)?|write_uncertain_read_before_retry:[a-z_]+:[a-z_]+|write_session_missing|identity_changed)$/.test(filled.error)?filled.error:"unclassified";
+      // The real NPC trait write returned this error despite saving both
+      // values. Reconcile by read only, with all stage fields equal; never retry.
+      if(/^write_uncertain_read_before_retry:(?:commit_input|post_input):native_value_not_confirmed$/.test(detail)&&await writer.sessionMarker(cmd.target)===session){
+       const check=await read({section:r.section,rowId,fields:stage.map(e=>e.field)});
+       if(check.length===1&&check[0].rowId===rowId&&stage.every(e=>!check[0].conflicts?.includes(e.field)&&valueOf(check[0].fields?.[e.field])===e.after))continue;
+      }
       throw Error("fill_failed:"+detail.slice(0,110));
      }
     }
