@@ -1,0 +1,80 @@
+{
+  "schemaVersion": "yi02-0.7.0",
+  "target": {
+    "campaignId": "game-test",
+    "characterId": "char-test"
+  },
+  "inventory": [
+    {
+      "name": "Rapier",
+      "quantity": 1,
+      "unitWeightLb": 2,
+      "equipped": true
+    }
+  ],
+  "currency": {
+    "gp": 13,
+    "cp": 0,
+    "sp": 0,
+    "ep": 0,
+    "pp": 0
+  },
+  "spellcasting": {
+    "ability": "charisma",
+    "expectedSaveDC": 13,
+    "expectedAttackBonus": 5
+  },
+  "spells": [
+    {
+      "name": "Synthetic Spray",
+      "level": 0,
+      "school": "conjuration",
+      "castingTime": "1 action",
+      "range": "10 ft",
+      "duration": "instantaneous",
+      "components": [
+        "V",
+        "S"
+      ],
+      "source": "racial",
+      "uses": {
+        "mode": "at-will"
+      },
+      "minCharacterLevel": 1,
+      "save": {
+        "ability": "constitution",
+        "dc": 13,
+        "onSuccess": "none"
+      },
+      "damage": {
+        "dice": "1d12",
+        "type": "poison"
+      }
+    }
+  ],
+  "narrative": {
+    "personalityTraits": "Synthetic trait",
+    "ideals": "Synthetic ideal",
+    "bonds": "Synthetic bond",
+    "flaws": "Synthetic flaw",
+    "backstory": "Synthetic story"
+  },
+  "features": [],
+  "languages": [
+    {
+      "name": "Common",
+      "spoken": true,
+      "read": true,
+      "written": true
+    },
+    {
+      "name": "Deep Speech",
+      "spoken": true,
+      "read": false,
+      "written": false
+    }
+  ],
+  "expectations": {
+    "armorClass": 17
+  }
+}

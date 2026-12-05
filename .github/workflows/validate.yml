@@ -1,0 +1,39 @@
+name: Validate Roll20 Toolkit
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact revision with matching object format
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SOURCE_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          SOURCE_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          set -euo pipefail
+          case "$EXPECTED_SHA" in
+            (*[!0-9a-f]*|'') echo "Invalid commit hash"; exit 1;;
+          esac
+          case "${#EXPECTED_SHA}" in
+            40) format=sha1;;
+            64) format=sha256;;
+            *) echo "Unsupported commit hash length"; exit 1;;
+          esac
+          [[ "$SOURCE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          git check-ref-format "refs/heads/$SOURCE_BRANCH"
+          git init --object-format="$format" .
+          git remote add origin "${GITHUB_SERVER_URL}/${SOURCE_REPO}.git"
+          git fetch --no-tags --depth=1 origin "$EXPECTED_SHA" || git fetch --no-tags --depth=1 origin "refs/heads/$SOURCE_BRANCH"
+          git checkout --detach "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: for file in extension/*.js; do node --check "$file" || exit 1; done
+      - run: node --test tests/*.test.cjs
