@@ -1,10 +1,18 @@
 (function(root) {
   "use strict";
   const keys = ["attr_character_name","attr_strength","attr_dexterity","attr_constitution","attr_intelligence","attr_wisdom","attr_charisma","attr_ac"];
+  function sheetMode(controls){
+ const markers=Array.from(controls).filter(e=>e.name==="attr_npc"&&!(e.type==="radio"&&!e.checked));
+ if(!markers.length)return "legacy";
+ const values=[...new Set(markers.map(e=>e.type==="checkbox"?(e.checked?"1":"0"):String(e.value??"").trim()))];
+ if(values.length!==1)return "ambiguous";
+ return values[0]==="1"?"npc":["0",""].includes(values[0])?"pc":"ambiguous";
+}
   function classify(snapshot) {
     const names = new Set(snapshot.names || []);
-    const missing = keys.filter(k => !names.has(k));
-    if (snapshot.modernMarker || snapshot.classicMarker && snapshot.dualMarker)
+    const required=snapshot.sheetMode==="npc"?keys.filter(k=>k!=="attr_ac").concat("attr_npc_ac"):keys;
+    const missing = required.filter(k => !names.has(k));
+    if (snapshot.sheetMode==="ambiguous" || snapshot.modernMarker || snapshot.classicMarker && snapshot.dualMarker)
       return {status:"unknown", reason:"Marcadores conflitantes ou ficha moderna."};
     if (missing.length === 0)
       return {status:"classic-candidate", reason:"Estrutura compatível; versão ainda não homologada."};
@@ -52,7 +60,8 @@
       // Only a visible named sheet root qualifies; hidden attribute controls can establish its structure.
       const owned=controls.filter(el=>ownerOf(el)===container);
       const names=new Set(owned.map(el=>el.name));
-      const classification = classify({names:[...names]});
+      const mode=sheetMode(owned);
+      const classification = classify({names:[...names],sheetMode:mode});
       if(keys.some(k=>names.has(k)))structuralGroups.push({root:container.matches('.charsheet')?'charsheet':container.matches('[data-characterid], [data-character-id]')?'character-id-container':'form',present:keys.filter(k=>names.has(k)),missing:keys.filter(k=>!names.has(k)),characterIdMarker:!!container.closest('[data-characterid], [data-character-id]'),versionMarker:!!container.closest('[data-sheet-version]')});
       if (classification.status !== "classic-candidate" || !visible(container) || !fields.some(el=>/^attr_/i.test(el.name))) continue;
       const observedNames=unique(owned.filter(el=>el.name==="attr_character_name").map(el=>el.value));
@@ -62,7 +71,7 @@
       const characterNames = observedNames;
       const versionOwner = container.closest("[data-sheet-version]");
       const version = versionOwner?.getAttribute("data-sheet-version") || null;
-      candidates.push({characterIds,characterNames,version});
+      candidates.push({characterIds,characterNames,version,sheetMode:mode});
       candidateRoots.push(container);
     }
     const frameBindings=Array.from(doc.querySelectorAll("iframe")).filter(visible).flatMap(f=>{
@@ -78,14 +87,14 @@
       const c=candidates[0];
       const direct = c.characterIds.length===1 && c.characterIds[0]===expected.characterId;
       const linked = c.characterIds.length===0 && !!expected.frameName && frameName===expected.frameName;
-      if((direct||linked) && c.characterNames.length===1 && c.characterNames[0]===expected.characterName) {
+      if((direct||linked) && c.characterNames.length===1 && c.characterNames[0]===expected.characterName && (!expected.sheetMode||c.sheetMode===expected.sheetMode)) {
         const root=candidateRoots[0];
         c.fields=Array.from(root.querySelectorAll("input[name],select[name],textarea[name]")).flatMap(el=>{
           const owner=el.closest(".charsheet")||el.closest("[data-characterid], [data-character-id]")||el.closest("form");
           if(owner!==root || /^(password|file|button|submit|reset|image)$/i.test(el.type))return [];
           let name=el.name, section=null, rowId=null;
           if(!/^attr_/i.test(name))return [];
-          const qualified=/^attr_repeating_(spell-(?:cantrip|[1-9])|attack|inventory|traits|proficiencies|resource)_([-A-Za-z0-9]+)_([A-Za-z0-9_]+)$/.exec(name);
+          const qualified=/^attr_repeating_(spell-(?:cantrip|[1-9])|attack|inventory|traits|proficiencies|resource|npctrait|npcaction(?:-[lm])?|npcbonusaction|npcreaction)_([-A-Za-z0-9]+)_([A-Za-z0-9_]+)$/.exec(name);
           if(qualified){[,section,rowId]=qualified;name="attr_"+qualified[3];}
           else {
             const row=el.closest("[data-reprowid], [data-rep-row-id], .repitem");
@@ -104,13 +113,13 @@
           }
           if(el.type==="radio"&&!el.checked)return [];
           const value=el.type==="checkbox"?{checked:el.checked,value:el.value}:el.multiple?Array.from(el.selectedOptions,o=>o.value):el.value;
-          return [{name,section,rowId,value}];
+          return [{name,section,rowId,value,...(c.sheetMode==="npc"?{control:{tag:el.tagName,type:el.type,visible:visible(el),editable:!el.disabled&&!el.readOnly&&!el.multiple&&!el.closest("[inert]")&&el.type!=="hidden"}}:{})}];
         });
       }
     }
     return {candidateCount:candidates.length,candidates,frameName,frameBindings,campaignIds,campaignName,classicCampaignMarker:classicMarker,dualMarker,modernMarker,diagnostics:{structuralGroups,campaignIdCount:campaignIds.length,frameBindingCount:frameBindings.length,frameNamePresent:!!frameName,sheetRoots,frameEvidence,idQueryKeys,documentAttributeNames:[...new Set([doc.body,doc.documentElement].flatMap(metadataNames))]}};
   }
-  const api = {classify, inspectDocument};
+  const api = {classify, inspectDocument,sheetMode};
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.PeruziniDetector = api;
 })(globalThis);

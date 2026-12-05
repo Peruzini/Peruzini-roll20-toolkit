@@ -1,6 +1,6 @@
 (function(root){"use strict";
 const api=typeof module!=="undefined"&&module.exports?require("./batch-contract.js"):root.PeruziniBatchContract;
-const groupFor=s=>s.startsWith("spell-")?"spells":({attack:"attacks",inventory:"equipment",traits:"features",proficiencies:"proficiencies"})[s];
+const groupFor=s=>s.startsWith("spell-")?"spells":({...{"npctrait":"npcTraits","npcaction":"npcActions","npcbonusaction":"npcBonusActions","npcreaction":"npcReactions","npcaction-l":"npcLegendaryActions","npcaction-m":"npcMythicActions"},attack:"attacks",inventory:"equipment",traits:"features",proficiencies:"proficiencies"})[s];
 const own=(o,k)=>Object.hasOwn(o,k);
 const valueOf=v=>typeof v==="string"||typeof v==="boolean"?v:v&&typeof v.checked==="boolean"?v.checked:null;
 function createBatchWriter({writer,readCommand,clock=Date.now}){

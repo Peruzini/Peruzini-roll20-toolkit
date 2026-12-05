@@ -1,6 +1,6 @@
 (function(root){"use strict";
-const scalarSections=["profile","abilities","combat","skills","savingThrows","currency","spellcasting","personality","biography","notes"];
-const repeatingGroups={attack:"attacks",inventory:"equipment",traits:"features",proficiencies:"proficiencies",resource:"resources",spell:"spells",...Object.fromEntries(["cantrip",1,2,3,4,5,6,7,8,9].map(n=>["spell-"+n,"spells"]))};
+const scalarSections=["profile","abilities","combat","skills","savingThrows","currency","spellcasting","personality","biography","notes","npcProfile","npcCombat","npcAbilities","npcSkills","npcSaves","npcSpellcasting"];
+const repeatingGroups={...{"npctrait":"npcTraits","npcaction":"npcActions","npcbonusaction":"npcBonusActions","npcreaction":"npcReactions","npcaction-l":"npcLegendaryActions","npcaction-m":"npcMythicActions"},attack:"attacks",inventory:"equipment",traits:"features",proficiencies:"proficiencies",resource:"resources",spell:"spells",...Object.fromEntries(["cantrip",1,2,3,4,5,6,7,8,9].map(n=>["spell-"+n,"spells"]))};
 const own=(o,k)=>Object.hasOwn(o,k);
 const obj=o=>!!o&&typeof o==="object"&&!Array.isArray(o);
 const validField=v=>typeof v==="string"&&/^[a-z][a-z0-9_]{0,127}$/i.test(v)&&!/(?:password|credential|token|cookie|session|authorization|secret)/i.test(v);

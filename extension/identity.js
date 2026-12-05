@@ -17,10 +17,11 @@ function resolve(reports) {
   const ids=unique([...direct,...linked]);
   if(c.frameId!==0 && direct.length===0 && linked.length!==1) return unknown("Vínculo inequívoco do iframe ausente.",extra);
   if(campaignIds.length!==1||ids.length!==1||names.length!==1) return unknown("Identificadores explícitos ausentes ou conflitantes.",extra);
+  if(c.sheetMode!==undefined&&!["pc","npc","legacy"].includes(c.sheetMode))return unknown("Modo de ficha ambíguo.",extra);
   const version=String(c.version||"").toLowerCase();
   if(version && !["2014","classic","5e-classic"].includes(version)) return unknown("Versão de ficha incompatível.",extra);
   if(reports.some(r=>r.report.dualMarker||r.report.modernMarker)||(!campaign.classicCampaignMarker&&!version)) return unknown("Versão Classic não corroborada ou ambígua.",extra);
-  return {status:"identified-candidate",reason:"Identificadores explícitos únicos; adaptador ainda não homologado.",writeAllowed:false,...extra,identity:{campaignId:campaignIds[0],characterId:ids[0],characterName:names[0],frameId:c.frameId,frameName:c.frameName,sheet:"classic-candidate"}};
+  return {status:"identified-candidate",reason:"Identificadores explícitos únicos; adaptador ainda não homologado.",writeAllowed:false,...extra,identity:{campaignId:campaignIds[0],characterId:ids[0],characterName:names[0],frameId:c.frameId,frameName:c.frameName,sheet:"classic-candidate",...(c.sheetMode?{sheetMode:c.sheetMode}:{})}};
 }
 function targetMatches(actual, expected) {
   return !!(actual?.status==="identified-candidate"&&actual.identity&&expected?.campaignId&&expected?.characterId&&actual.identity.campaignId===expected.campaignId&&actual.identity.characterId===expected.characterId);

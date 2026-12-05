@@ -12,7 +12,7 @@ function validEdits(edits){
  for(const e of edits){
   if(!exact(e,["section","rowId","field","before","after"])||!field(e.field)||!((e.section===null&&e.rowId===null)||(section(e.section)&&id(e.rowId)))||!val(e.before)||!val(e.after)||typeof e.before!==typeof e.after||same(e.before,e.after))return false;
   // Renaming character changes the identity anchor; use a separate native character-edit workflow.
-  if(e.section===null&&e.field.toLowerCase()==="character_name")return false;
+  if(e.section===null&&["character_name","npc","npc_name","npc_toggle"].includes(e.field.toLowerCase()))return false;
   const k=[e.section,e.rowId,e.field.toLowerCase()].join(":");if(seen.has(k))return false;seen.add(k);
  }
  return JSON.stringify(edits).length<=65536;

@@ -27,7 +27,7 @@ async function read(tabId,first,assertCurrent,selection=null){
   if(!id)throw Error("Identidade não confirmada.");
   await assertCurrent();
   const second=await scan(tabId);
-  const match=actual=>PeruziniIdentity.targetMatches(actual,id)&&actual.identity.frameId===id.frameId&&actual.identity.frameName===id.frameName&&actual.identity.characterName===id.characterName;
+  const match=actual=>PeruziniIdentity.targetMatches(actual,id)&&actual.identity.frameId===id.frameId&&actual.identity.frameName===id.frameName&&actual.identity.characterName===id.characterName&&actual.identity.sheetMode===id.sheetMode;
   if(!match(second.resolved))throw Error("Alvo mudou durante a leitura.");
   await assertCurrent();
   const verified=second.resolved.identity;

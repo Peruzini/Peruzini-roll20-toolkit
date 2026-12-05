@@ -15,7 +15,7 @@ function validEdits(edits){
  for(const e of edits){
   if(!exact(e,["section","rowId","field","before","after"])||!field(e.field)||!((e.section===null&&e.rowId===null)||(section(e.section)&&id(e.rowId)))||!val(e.before)||!val(e.after)||typeof e.before!==typeof e.after||same(e.before,e.after))return false;
   // Renaming character changes the identity anchor; use a separate native character-edit workflow.
-  if(e.section===null&&e.field.toLowerCase()==="character_name")return false;
+  if(e.section===null&&["character_name","npc","npc_name","npc_toggle"].includes(e.field.toLowerCase()))return false;
   const k=[e.section,e.rowId,e.field.toLowerCase()].join(":");if(seen.has(k))return false;seen.add(k);
  }
  return JSON.stringify(edits).length<=65536;
@@ -42,6 +42,22 @@ function control(identity,edit,mode,expected,deadline){
  const roots=[...document.querySelectorAll(".charsheet")].filter(r=>visible(r)&&[...r.querySelectorAll('[name="attr_character_name"]')].some(e=>e.closest(".charsheet")===r&&e.value===identity.characterName));
  if(roots.length!==1)return fail("sheet_not_unique");
  const sheet=roots[0],base="attr_"+edit.field.toLowerCase();
+ function sheetMode(controls){
+ const markers=Array.from(controls).filter(e=>e.name==="attr_npc"&&!(e.type==="radio"&&!e.checked));
+ if(!markers.length)return "legacy";
+ const values=[...new Set(markers.map(e=>e.type==="checkbox"?(e.checked?"1":"0"):String(e.value??"").trim()))];
+ if(values.length!==1)return "ambiguous";
+ return values[0]==="1"?"npc":["0",""].includes(values[0])?"pc":"ambiguous";
+}
+ const owned=[...sheet.querySelectorAll("input[name],textarea[name],select[name]")].filter(e=>e.closest(".charsheet")===sheet);
+ const actualMode=sheetMode(owned);
+ if(actualMode==="ambiguous"||(identity.sheetMode&&actualMode!==identity.sheetMode))return fail("sheet_mode_changed");
+ const npcGroups=["npctrait","npcaction","npcbonusaction","npcreaction","npcaction-l","npcaction-m"];
+
+ const npcFields=["npc_type","npc_challenge","npc_xp","npc_languages","npc_senses","npc_vulnerabilities","npc_resistances","npc_immunities","npc_condition_immunities","npc_ac","npc_actype","actype","npc_speed","hp","hp_max","npc_hpformula","npc_legendary_actions","strength","dexterity","constitution","intelligence","wisdom","charisma","strength_base","dexterity_base","constitution_base","intelligence_base","wisdom_base","charisma_base","npc_acrobatics_base","npc_acrobatics","npc_animal_handling_base","npc_animal_handling","npc_arcana_base","npc_arcana","npc_athletics_base","npc_athletics","npc_deception_base","npc_deception","npc_history_base","npc_history","npc_insight_base","npc_insight","npc_intimidation_base","npc_intimidation","npc_investigation_base","npc_investigation","npc_medicine_base","npc_medicine","npc_nature_base","npc_nature","npc_perception_base","npc_perception","npc_performance_base","npc_performance","npc_persuasion_base","npc_persuasion","npc_religion_base","npc_religion","npc_sleight_of_hand_base","npc_sleight_of_hand","npc_stealth_base","npc_stealth","npc_survival_base","npc_survival","npc_str_save_base","npc_str_save","npc_dex_save_base","npc_dex_save","npc_con_save_base","npc_con_save","npc_int_save_base","npc_int_save","npc_wis_save_base","npc_wis_save","npc_cha_save_base","npc_cha_save"],npcRowFields=["name","description","attack_flag","attack_type","attack_range","attack_tohit","attack_target","attack_damage","attack_damagetype","attack_damage2","attack_damagetype2"];
+ if(actualMode==="npc"){
+  if(edit.section===null?!npcFields.includes(edit.field):!npcGroups.includes(edit.section)||!npcRowFields.includes(edit.field))return fail("npc_field_not_allowed");
+ }else if((edit.section!==null&&npcGroups.includes(edit.section))||(edit.section===null&&/^(?:npc|actype)/i.test(edit.field)))return fail("npc_mode_required");
  function belongs(e){
   const name=e.name.toLowerCase();
   if(edit.section!==null&&e.name==="attr_repeating_"+edit.section+"_"+edit.rowId+"_"+edit.field)return true;
@@ -88,7 +104,7 @@ function control(identity,edit,mode,expected,deadline){
   }
   return [...new Set(out)].reverse();
  }
- if(mode==="prepare"&&all.length&&!all.some(e=>visible(e)&&eligible(e))){
+ if(actualMode!=="npc"&&mode==="prepare"&&all.length&&!all.some(e=>visible(e)&&eligible(e))){
   const candidates=all.filter(eligible);
   const pages=[...new Set(candidates.map(pageOf).filter(Boolean))];
   if(pages.length===1){
@@ -130,6 +146,7 @@ function control(identity,edit,mode,expected,deadline){
     return [...(p.parentElement?.children??[])].some(t=>t.tagName==="INPUT"&&t.type==="hidden"&&["attr_simpleproficencies","attr_simpleinventory","attr_simpletraits"].includes(t.name)&&t.value==="simple");
    });
    if(simple)return fail("section_simple_mode");
+   if(actualMode==="npc")return fail("npc_open_edit_panel");
    const flags=candidates.flatMap(matchingFlags);
    if(flags.length&&!flags.some(t=>!t.checked))return fail("presentation_open_but_hidden");
    if(flags.length)return fail("presentation_flag_closed");
@@ -200,9 +217,22 @@ function controlRow(identity,action,mode,deadline){
  const roots=[...document.querySelectorAll(".charsheet")].filter(r=>visible(r)&&[...r.querySelectorAll('[name="attr_character_name"]')].some(e=>e.closest(".charsheet")===r&&e.value===identity.characterName));
  if(roots.length!==1)return fail("sheet_not_unique");
  const sheet=roots[0],groupName="repeating_"+action.section;
+ function sheetMode(controls){
+ const markers=Array.from(controls).filter(e=>e.name==="attr_npc"&&!(e.type==="radio"&&!e.checked));
+ if(!markers.length)return "legacy";
+ const values=[...new Set(markers.map(e=>e.type==="checkbox"?(e.checked?"1":"0"):String(e.value??"").trim()))];
+ if(values.length!==1)return "ambiguous";
+ return values[0]==="1"?"npc":["0",""].includes(values[0])?"pc":"ambiguous";
+}
+ const owned=[...sheet.querySelectorAll("input[name],textarea[name],select[name]")].filter(e=>e.closest(".charsheet")===sheet);
+ const actualMode=sheetMode(owned);
+ if(actualMode==="ambiguous"||(identity.sheetMode&&actualMode!==identity.sheetMode))return fail("sheet_mode_changed");
+ const npcGroups=["npctrait","npcaction","npcbonusaction","npcreaction","npcaction-l","npcaction-m"];
+
+ if((actualMode==="npc")!==npcGroups.includes(action.section))return fail("sheet_mode_section_mismatch");
  const groupId=e=>(e.getAttribute("data-groupname")||[...e.classList].find(c=>c===groupName)||"").replace(/^repeating_/,"");
  const belongsGroup=e=>groupId(e)===action.section;
- if(mode==="prepare"){
+ if(actualMode!=="npc"&&mode==="prepare"){
   const groupCandidates=[...sheet.querySelectorAll(".repcontainer[data-groupname],fieldset[class*='repeating_']")].filter(e=>belongsGroup(e)&&e.closest(".charsheet")===sheet);
   const pages=[...new Set(groupCandidates.map(e=>e.closest(".sheet-page,.page")).filter(Boolean))];
   if(pages.length===1){
@@ -332,7 +362,7 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
   if(!t.active)throw Error("editor_not_active");
   const w=await chromeApi.windows.get(t.windowId);if(!w.focused)throw Error("window_not_focused");
   const fresh=await reader.scan(t.id),i=fresh.resolved?.identity;
-  if(!identity.targetMatches(fresh.resolved,c.i)||i.frameId!==c.i.frameId||i.frameName!==c.i.frameName||i.characterName!==c.i.characterName)throw Error("identity");
+  if(!identity.targetMatches(fresh.resolved,c.i)||i.frameId!==c.i.frameId||i.frameName!==c.i.frameName||i.characterName!==c.i.characterName||i.sheetMode!==c.i.sheetMode)throw Error("identity");
  }
  async function locate(c,e,mode,expected,deadline){
   const out=await chromeApi.scripting.executeScript({target:{tabId:c.t.id,frameIds:[c.i.frameId]},func:control,args:[c.i,e,mode,expected,deadline]});
@@ -354,7 +384,7 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
    await clear();
    const c=await context(clock()+60000);
    if(!await chromeApi.permissions.contains({permissions:["debugger"]}))return {state:"permission_required"};
-   const grant={sessionId:crypto.randomUUID(),target:{campaignId:c.i.campaignId,characterId:c.i.characterId},tabId:c.t.id,windowId:c.t.windowId,url:c.t.url,frameName:c.i.frameName,characterName:c.i.characterName};
+   const grant={sessionId:crypto.randomUUID(),target:{campaignId:c.i.campaignId,characterId:c.i.characterId},tabId:c.t.id,windowId:c.t.windowId,url:c.t.url,frameName:c.i.frameName,characterName:c.i.characterName,sheetMode:c.i.sheetMode??null};
    await store.set({[KEY]:grant});return {state:"write_enabled",characterName:c.i.characterName};
   }),
   sessionMarker:async target=>{const g=(await store.get(KEY))[KEY];return g&&match(g.target,target)?g.sessionId:null;},
@@ -374,7 +404,7 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
    };
    try{
     const c=await context(cmd.expiresAt);
-    if(!match(c.i,cmd.target)||c.t.id!==g.tabId||c.t.windowId!==g.windowId||c.t.url!==g.url||c.i.frameName!==g.frameName||c.i.characterName!==g.characterName)return reject("identity_changed");
+    if(!match(c.i,cmd.target)||c.t.id!==g.tabId||c.t.windowId!==g.windowId||c.t.url!==g.url||c.i.frameName!==g.frameName||c.i.characterName!==g.characterName||(c.i.sheetMode??null)!==(g.sheetMode??null))return reject("identity_changed");
     phase="activation";await activate(c,g);
     phase="verification";await verify(c,cmd.expiresAt,g);
     // Validate the whole batch before any edit. Exact controls; reveal only native presentation toggles.

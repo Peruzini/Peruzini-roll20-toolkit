@@ -1,6 +1,6 @@
 (function(root){"use strict";
 const MAX_ROWS=3,MAX_FIELDS=20,MAX_BATCH_BYTES=32768;
-const anchors={attack:"atkname",inventory:"itemname",traits:"name",proficiencies:"name",...Object.fromEntries(["cantrip",1,2,3,4,5,6,7,8,9].map(n=>["spell-"+n,"spellname"]))};
+const anchors={...{"npctrait":"name","npcaction":"name","npcbonusaction":"name","npcreaction":"name","npcaction-l":"name","npcaction-m":"name"},attack:"atkname",inventory:"itemname",traits:"name",proficiencies:"name",...Object.fromEntries(["cantrip",1,2,3,4,5,6,7,8,9].map(n=>["spell-"+n,"spellname"]))};
 const obj=v=>!!v&&typeof v==="object"&&!Array.isArray(v);
 const exact=(v,ks)=>obj(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
 const id=v=>typeof v==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(v);
@@ -25,6 +25,7 @@ function validBatch(rows){
  for(const r of rows){
   if(!allowedRowKeys(r)||!Object.hasOwn(anchors,r.section)||!obj(r.fields))return false;
   const keys=Object.keys(r.fields),a=anchors[r.section],name=r.fields[a];
+  if(["npctrait","npcaction","npcbonusaction","npcreaction","npcaction-l","npcaction-m"].includes(r.section)&&keys.some(k=>!["name","description","attack_flag","attack_type","attack_range","attack_tohit","attack_target","attack_damage","attack_damagetype","attack_damage2","attack_damagetype2"].includes(k)))return false;
   if(!keys.length||keys.length>MAX_FIELDS||!keys.every(k=>field(k)&&val(r.fields[k]))||!Object.hasOwn(r.fields,a)||typeof name!=="string"||!norm(name)||name.length>512)return false;
   if(Object.hasOwn(r,"aliases")&&(!Array.isArray(r.aliases)||r.aliases.length>8||!r.aliases.every(validName)||new Set(r.aliases.map(norm)).size!==r.aliases.length))return false;
   for(const n of nameKeys(r)){const k=r.section+":"+n;if(seen.has(k))return false;seen.add(k);}
