@@ -200,3 +200,15 @@ test("09E3D native NPC row gear opens exact row, not main or adjacent gear",()=>
 test("10F9 NPC text can reach an exact pointer after alternate scroll placement",()=>{const f=fixture({npc:true,npcMain:true,obstruction:"main-scroll"}),e={section:null,rowId:null,field:"npc_senses",after:"Percepção passiva 11"};assert.equal(f.fieldProbe("prepare",e).status,"ready");const r=f.fieldProbe("point",e);assert.equal(r.route,"pointer");assert.equal(r.diagnostic.alignment,"start");assert.equal(f.mainField.value,"");});
 test("10F9 NPC text keyboard route requires exact visible target behind passive same-sheet overlay",()=>{const f=fixture({npc:true,npcMain:true,obstruction:"main-overlay"}),e={section:null,rowId:null,field:"npc_senses",after:"Percepção passiva 11"};assert.equal(f.fieldProbe("prepare",e).status,"ready");const r=f.fieldProbe("point",e);assert.equal(r.route,"keyboard");assert.equal(r.diagnostic.underlaySamples,11);assert.equal(f.fieldProbe("keyboard_focus",e).status,"ready");assert.equal(f.fieldProbe("focused",e).status,"ready");assert.equal(f.mainField.value,"");assert.equal(f.mainField.clicks,undefined);});
 test("10F9 foreign, modal or clipped overlays never authorize keyboard input",()=>{for(const obstruction of ["main-foreign","main-modal","main-clipped"]){const f=fixture({npc:true,npcMain:true,obstruction}),e={section:null,rowId:null,field:"npc_senses",after:"Percepção passiva 11"};assert.equal(f.fieldProbe("prepare",e).status,"ready");assert.equal(f.fieldProbe("point",e).reason,"pointer_overlay");assert.equal(f.fieldProbe("keyboard_focus",e).reason,"keyboard_route_changed");assert.equal(f.fieldProbe("focused",e).reason,"active_element_mismatch");}});
+
+
+test("10G4D post-input observation is distinct from ordinary probe and never opens gear",()=>{
+ const f=fixture({npc:true,npcMain:true,section:"npcaction",obstruction:"main"});
+ const patch={section:null,rowId:null,field:"npc_senses",before:"",after:"Percepção passiva 11"};
+ f.mainField.value=patch.after;
+ assert.equal(f.fieldProbe("probe",patch,patch.after).reason,"npc_open_edit_panel");
+ assert.equal(f.fieldProbe("post_input_probe",patch,patch.after).status,"ready");
+ assert.equal(f.fieldProbe("post_input_probe",patch,"outro").status,"blocked");
+ assert.equal(f.mainFlag.checked,false);assert.equal(f.mainFlag.clicks,undefined);
+ assert.equal(f.fieldProbe("point",patch,patch.after).status,"blocked");
+});

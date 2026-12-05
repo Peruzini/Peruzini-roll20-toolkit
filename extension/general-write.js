@@ -145,7 +145,7 @@ function control(identity,edit,mode,expected,deadline){
  // A committed NPC control may collapse during a Sheet Worker rerender.
  // Read-only probe can observe a unique editable DOM control even if its
  // presentation is hidden; never use this exception for input or focus.
- if(mode==="probe"&&actualMode==="npc"&&editable.length===0){
+ if(mode==="post_input_probe"&&actualMode==="npc"&&editable.length===0){
   const candidates=all.filter(eligible);
   if(candidates.length===1){
    const candidate=candidates[0];
@@ -565,7 +565,7 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
       else {
        // A rerender can remove focus after native input. Never send Tab
        // to a different control. Accept only exact readback, then confirm below.
-       const observed=await locate(c,e,"probe",e.after,cmd.expiresAt);
+       const observed=await locate(c,e,"post_input_probe",e.after,cmd.expiresAt);
        if(observed?.status!=="ready")throw Error("native_value_not_confirmed");
       }
      }
@@ -575,7 +575,7 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
      for(let n=0;n<2;n++){
       await new Promise(resolve=>setTimeout(resolve,n?650:350));
       await verify(c,cmd.expiresAt,g);
-      const check=await locate(c,e,"probe",e.after,cmd.expiresAt);
+      const check=await locate(c,e,"post_input_probe",e.after,cmd.expiresAt);
       if(check?.status!=="ready")throw Error("native_value_not_confirmed");
      }
      results.push({...e,status:"native_input_observed"});
