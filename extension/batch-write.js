@@ -67,7 +67,10 @@ function createBatchWriter({writer,readCommand,clock=Date.now}){
      // Mark recovery uncertain before native input; even a failed fill may have changed fields.
      attempted=true;
      const filled=await writer.execute(sub("edit_sheet_fields",{edits},120000),{session});
-     if(filled?.status!=="ok")throw Error("fill_failed");
+     if(filled?.status!=="ok"){
+      const detail=typeof filled?.error==="string"&&/^(?:preflight\[\d{1,2}\]:[a-z_]+(?::[a-z0-9_]+)?|write_uncertain_read_before_retry:[a-z_]+:[a-z_]+|write_session_missing|identity_changed)$/.test(filled.error)?filled.error:"unclassified";
+      throw Error("fill_failed:"+detail.slice(0,110));
+     }
     }
     phase="verify";
     const final=await read({section:r.section,rowId,fields:keys});
@@ -75,7 +78,7 @@ function createBatchWriter({writer,readCommand,clock=Date.now}){
     item(recovery?"recovered":"filled",rowId);
    }catch(e){
     const known=["deadline","read_failed","read_scope","session_or_deadline","anchor_unobserved","ambiguous_existing","blank_existing_row","create_failed","row_id_missing","new_row_unobserved","new_anchor_not_blank","new_field_unobserved","fill_failed","readback_mismatch","recovery_anchor_mismatch","recovery_value_mismatch"];
-    uncertain=attempted;stopped=true;item(uncertain?"uncertain":"blocked",uncertain?rowId:null,phase+":"+(known.includes(e?.message)?e.message:"operation_failed"));
+    uncertain=attempted;stopped=true;item(uncertain?"uncertain":"blocked",uncertain?rowId:null,phase+":"+(known.includes(e?.message)||/^fill_failed:(?:preflight\[\d{1,2}\]:[a-z_]+(?::[a-z0-9_]+)?|write_uncertain_read_before_retry:[a-z_]+:[a-z_]+|write_session_missing|identity_changed|unclassified)$/.test(e?.message||"")?e.message:"operation_failed"));
    }
   }
   return {...base,status:"ok",data:{stage:"native_batch_observed",persistenceConfirmed:false,outcome:stopped?"partial":"complete",mutationPossible:uncertain,rows:results},error:null};

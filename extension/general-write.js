@@ -100,12 +100,16 @@ function control(identity,edit,mode,expected,deadline){
      return names.some(name=>t.name==="attr_"+name||edit.section!==null&&t.name==="attr_repeating_"+edit.section+"_"+edit.rowId+"_"+name);
     };
     const npcMain=actualMode==="npc"&&scalar&&cls("npc_options-flag")&&t.name==="attr_npc_options-flag"&&panel("npc_options")&&!t.closest("[data-reprowid],[data-rep-row-id],.repitem");
-    if(npcMain||(cls("inventorysubflag")&&isFlag("inventorysubflag")&&panel("subitem"))||
+    const npcRow=actualMode==="npc"&&!scalar&&cls("npc_options-flag")&&isFlag("npc_options-flag")&&panel("npc_options");
+    if(npcMain||npcRow||(cls("inventorysubflag")&&isFlag("inventorysubflag")&&panel("subitem"))||
        (cls("options-flag")&&isFlag("options-flag")&&panel("options"))||
        (cls("details-flag")&&isFlag("details-flag")&&(panel("details")||panel("wrapper")))){
       if(edit.rowId!==null){
        const row=t.closest("[data-reprowid],[data-rep-row-id]");
        if(!row||(row.getAttribute("data-reprowid")||row.getAttribute("data-rep-row-id"))!==edit.rowId)continue;
+       const group=row.closest("[data-groupname],fieldset[class*='repeating_'],.repcontainer");
+       const groupName=(group?.getAttribute("data-groupname")||Array.from(group?.classList??[]).find(c=>c.startsWith("repeating_"))||"").replace(/^repeating_/,"");
+       if(actualMode==="npc"&&groupName!==edit.section)continue;
       }
       out.push(t);
     }
@@ -127,7 +131,7 @@ function control(identity,edit,mode,expected,deadline){
    const matching=eligibleTargets.filter(e=>e.type==="checkbox"?e.checked===expected:e.value===expected);
    // A hidden mirror must not prevent opening the unique editable panel.
    const targets=matching.length?matching:eligibleTargets;
-   const paths=targets.map(e=>({e,flags:matchingFlags(e).filter(t=>actualMode!=="npc"||scalar?t.name==="attr_npc_options-flag"||actualMode!=="npc":(t.classList.contains("options-flag")||t.classList.contains("sheet-options-flag")))})).filter(x=>x.flags.length);
+   const paths=targets.map(e=>({e,flags:matchingFlags(e).filter(t=>actualMode!=="npc"||scalar?t.name==="attr_npc_options-flag"||actualMode!=="npc":(["options-flag","sheet-options-flag","npc_options-flag","sheet-npc_options-flag"].some(c=>t.classList.contains(c))))})).filter(x=>x.flags.length);
    if(paths.length===1){
     for(const t of paths[0].flags)if(!t.checked){
      if(actualMode==="npc"&&!visible(t))return fail("npc_presentation_toggle_hidden");

@@ -91,6 +91,12 @@
         const root=candidateRoots[0];
         if(c.sheetMode==="npc"){
           const flags=Array.from(root.querySelectorAll('input[type="checkbox"][name="attr_npc_options-flag"]')).filter(e=>ownerOf(e)===root);
+          const npcGroups=new Set(["npctrait","npcaction","npcbonusaction","npcreaction","npcaction-l","npcaction-m"]);
+          c.npcNativeRows=Array.from(root.querySelectorAll(".repcontainer[data-groupname]")).filter(g=>ownerOf(g)===root&&npcGroups.has((g.getAttribute("data-groupname")||"").replace(/^repeating_/,""))).filter(g=>!scope?.section||scope.section===(g.getAttribute("data-groupname")||"").replace(/^repeating_/,"")).slice(0,24).map(g=>{
+            const section=g.getAttribute("data-groupname").replace(/^repeating_/,"");
+            const rows=Array.from(g.querySelectorAll("[data-reprowid],[data-rep-row-id]")).filter(r=>r.closest(".repcontainer")===g).map(r=>({r,rowId:r.getAttribute("data-reprowid")||r.getAttribute("data-rep-row-id")})).filter(x=>/^[-A-Za-z0-9_]{1,128}$/.test(x.rowId||""));
+            return {section,visible:visible(g),count:rows.length,truncated:rows.length>30,rows:rows.filter(x=>!scope?.rowId||x.rowId===scope.rowId).slice(0,30).map(({r,rowId})=>({rowId,visible:visible(r),controls:Array.from(r.querySelectorAll("input[name],textarea[name],select[name]")).filter(e=>e.closest("[data-reprowid],[data-rep-row-id]")===r).flatMap(e=>{const prefix="attr_repeating_"+section+"_"+rowId+"_";const name=e.name.startsWith(prefix)?e.name.slice(prefix.length):e.name.startsWith("attr_")?e.name.slice(5):"";return ["name","description","npc_options-flag","options-flag","attack_flag","attack_type","attack_range","attack_tohit","attack_target","attack_damage","attack_damagetype"].includes(name)?[{field:name,type:e.type,visible:visible(e),...(name.endsWith("-flag")?{checked:e.checked}: {})}]:[]}).slice(0,20)}))};
+          });
           c.npcPresentation=flags.slice(0,8).map(e=>({checked:e.checked,visible:visible(e),classMatched:e.classList.contains("npc_options-flag")||e.classList.contains("sheet-npc_options-flag"),panelSiblings:Array.from(e.parentElement?.children??[]).slice(Array.from(e.parentElement?.children??[]).indexOf(e)+1).filter(p=>p.classList.contains("npc_options")||p.classList.contains("sheet-npc_options")).length}));
         }
         c.fields=Array.from(root.querySelectorAll("input[name],select[name],textarea[name]")).flatMap(el=>{

@@ -30,3 +30,10 @@ test("09B scoped NPC read and contract parity",async()=>{
  const rows=[{section:"npcaction",fields:{name:"Tentacle",attack_damage:"1d6+2"}},{section:"npctrait",fields:{name:"Amphibious",description:"Fixture"}}];assert.ok(contract.validBatch(rows));assert.ok(batch.validBatch(rows));assert.equal(batch.validBatch([{section:"npcaction",fields:{name:"X",rollbase:"forbidden"}}]),false);
  assert.equal(edit.validEdits([{section:null,rowId:null,field:"npc",before:"0",after:"1"}]),false);
 });
+
+test("09E3D diagnostic native row IDs remain distinct from observed field records",async()=>{
+ const sel={section:"npcaction",rowId:"missing-row"},native=[{section:"npcaction",visible:true,count:1,truncated:false,rows:[{rowId:"missing-row",visible:true,controls:[]}]}];
+ const d=assemble({...snapshot,npcNativeRows:native},resolved,sel);
+ assert.deepEqual(d.coverage.npcNativeRows,native);assert.equal(d.repeated.npcActions.status,"not-observed");
+ const server=await import("../site/read-selection.mjs");assert.ok(server.validSelectedData(d,sel));
+});

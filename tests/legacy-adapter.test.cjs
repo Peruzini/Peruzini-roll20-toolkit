@@ -2,7 +2,7 @@ const test=require("node:test"),assert=require("node:assert/strict"),vm=require(
 const {control,controlRow}=require("../extension/general-write.js");
 // Minimal deterministic DOM fixture: models the published Legacy sibling flags,
 // repeating rows and CSS hit-test results; not a replacement for real Chrome.
-function fixture({obstruction="center",hidden=false,section="inventory",field="itemweight",qualified=false,page="core",tab="core",normalizedFlag=false,adjacentControls=false,wrongControls=false,buttonTag="button",mirror=false,duplicateControls=false,npc=false,sectionHidden=false,npcMain=false,npcFlagHidden=false,wrongNpcFlag=false}={}){
+function fixture({obstruction="center",hidden=false,section="inventory",field="itemweight",qualified=false,page="core",tab="core",normalizedFlag=false,adjacentControls=false,wrongControls=false,buttonTag="button",mirror=false,duplicateControls=false,npc=false,sectionHidden=false,npcMain=false,npcFlagHidden=false,wrongNpcFlag=false,npcRowGear=false}={}){
  const rect={left:100,right:140,top:100,bottom:120,width:40,height:20};
  function matches(node,selector){
   return selector.split(",").some(raw=>{
@@ -47,7 +47,7 @@ function fixture({obstruction="center",hidden=false,section="inventory",field="i
  const group=node("div","repcontainer",{"data-groupname":"repeating_"+section},pg);if(sectionHidden)group.hiddenWhen=()=>true;
  const row=node("div","repitem",{"data-reprowid":"fixture-row"},group),wrong=node("div","repitem",{"data-reprowid":"different-row"},group);
  const item=node("div",section==="inventory"?"sheet-item":"sheet-attack",{},row);
- const flagName=section==="inventory"?"inventorysubflag":"options-flag",panelClass=section==="inventory"?"sheet-subitem":"sheet-options";
+ const flagName=npcRowGear?"npc_options-flag":section==="inventory"?"inventorysubflag":"options-flag",panelClass=npcRowGear?"sheet-npc_options":section==="inventory"?"sheet-subitem":"sheet-options";
  const attrFlag=normalizedFlag?flagName.replace(/-/g,"_"):flagName;
  const flag=node("input","sheet-"+flagName,{type:"checkbox",name:qualified?"attr_repeating_"+section+"_fixture-row_"+attrFlag:"attr_"+attrFlag},item);
  const panel=node("div",panelClass,{},item);panel.hiddenWhen=()=>hidden&&!flag.checked;
@@ -184,4 +184,13 @@ test("09E3B preserves explicit null scalar scope across JSON string injection an
  assert.equal(f.mainFlag.checked,false);
  assert.equal(f.wireProbe(JSON.stringify(edit)).status,"ready");assert.equal(f.mainFlag.checked,true);
  assert.equal(f.wireProbe(JSON.stringify(edit),"point").status,"ready");
+});
+
+test("09E3D native NPC row gear opens exact row, not main or adjacent gear",()=>{
+ for(const qualified of [false,true]){
+  const f=fixture({npc:true,npcMain:true,npcRowGear:true,section:"npcaction",field:"name",hidden:true,qualified,obstruction:"none"});
+  assert.equal(f.probe("probe").reason,"npc_open_edit_panel");
+  assert.equal(f.probe("prepare").status,"ready");assert.equal(f.flag.checked,true);assert.equal(f.flag.clicks,1);
+  assert.equal(f.mainFlag.checked,false);assert.equal(f.unrelated.checked,false);assert.equal(f.probe("point").status,"ready");
+ }
 });

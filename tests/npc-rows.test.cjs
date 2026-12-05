@@ -70,3 +70,9 @@ test("09D NPC contract refuses arbitrary script/roll fields, duplicate names and
   assert.equal(validBatch(rows),false);assert.equal(server.validBatch(rows),false);
  }
 });
+
+test("09E3D exposes bounded fill preflight reason and retains the created ID without a retry",async()=>{
+ const f=fixture({failFill:true}),r=await f.execute(command([tentacle,grapple]));
+ assert.equal(r.data.rows[0].error,"fill:fill_failed:preflight[0]:npc_open_edit_panel");assert.equal(r.data.rows[0].rowId,"row-1");assert.equal(r.data.rows[1].status,"not_attempted");assert.equal(f.rows.length,1);
+ const server=await import("../site/batch-contract.mjs");assert.ok(server.validBatchResult(r.data,[tentacle,grapple]));
+});
