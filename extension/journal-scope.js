@@ -27,7 +27,13 @@ function inspectJournal(){
    if(!visible(folder))return fail("folder_not_visible");
    const lists=Array.from(folder.children).filter(e=>e.tagName==="OL"&&e.classList.contains("dd-list"));
    if(lists.length!==1||!visible(lists[0]))return fail("folder_expand_required");
-   const rows=Array.from(lists[0].children).filter(e=>e.matches("li.character[data-itemid]")&&e.closest("[data-globalfolderid]")===folder);
+   // The typed item may be the list entry itself or a descendant wrapper.
+   // Nearest folder and nearest direct-list child must still be unambiguous.
+   const items=all(lists[0],"[data-itemid]").filter(e=>e.closest("[data-globalfolderid]")===folder);
+   const rows=items.filter(e=>e.classList.contains("character")&&!e.classList.contains("handout"));
+   const directOwner=e=>{let p=e;while(p&&p.parentElement!==lists[0])p=p.parentElement;return p};
+   if(rows.some(e=>!directOwner(e))||new Set(rows.map(directOwner)).size!==rows.length)return fail("member_dom_ambiguous");
+   const diagnostics={directChildren:lists[0].children.length,itemMarkers:items.length,typedCharacters:rows.length,visibleCharacters:rows.filter(visible).length,shapes:items.slice(0,12).map(e=>({tag:e.tagName,classes:Array.from(e.classList).filter(x=>/^[a-zA-Z0-9_-]{1,40}$/.test(x)).slice(0,10),visible:visible(e),nameControls:all(e,".name").length}))};
    if(rows.length>100)return fail("member_schema");
    const ids=rows.map(r=>r.getAttribute("data-itemid"));
    if(ids.some(x=>!validId(x))||new Set(ids).size!==ids.length)return fail("member_schema");
@@ -41,7 +47,7 @@ function inspectJournal(){
     if(characterName.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().includes("besta branca"))continue;
     members.push({characterId:row.getAttribute("data-itemid"),characterName});
    }
-   return {state:"journal_preview",campaignId,folderName,folderId,members};
+   return {state:"journal_preview",campaignId,folderName,folderId,members,...(!members.length?{diagnostics}: {})};
   }
   // Historical model kept only as a non-DOM compatibility fixture; in a real
   // browser a missing/ambiguous Journal never falls back to internal objects.
@@ -104,7 +110,7 @@ async function preview({chromeApi,enabled}){
   if(!await access()||live.id!==t.id||live.windowId!==t.windowId||live.url!==t.url)return fail("context_changed");
   const p=out.length===1&&out[0].frameId===0?out[0].result:null;
   if(validPreview(p))return p;
-  return fail(["campaign_mismatch","journal_not_visible","journal_dom_ambiguous","folder_dom_absent","folder_not_visible","folder_expand_required","member_dom_name_unverified","journal_model_unavailable","folder_data_unavailable","folder_schema","folder_ambiguous","folder_absent","folder_id_unavailable","member_schema","member_identity","member_name","archive_state_unknown","journal_schema_or_access"].includes(p?.reason)?p.reason:"journal_unverified");
+  return fail(["campaign_mismatch","journal_not_visible","journal_dom_ambiguous","folder_dom_absent","folder_not_visible","folder_expand_required","member_dom_name_unverified","member_dom_ambiguous","journal_model_unavailable","folder_data_unavailable","folder_schema","folder_ambiguous","folder_absent","folder_id_unavailable","member_schema","member_identity","member_name","archive_state_unknown","journal_schema_or_access"].includes(p?.reason)?p.reason:"journal_unverified");
  }catch{return fail("journal_unavailable");}
 }
 const api={inspectJournal,validPreview,approve,permits,preview,CAMPAIGN,FOLDER};

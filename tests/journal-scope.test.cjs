@@ -32,13 +32,13 @@ test("10A live preview enforces enable, exact editor, frame and context without 
 
 function domScan(opts={}){
  const node=(tagName,classes,attrs={},textContent="",parent=null)=>{
-  const n={tagName,children:[],parentElement:parent,isConnected:true,textContent,classList:{contains:x=>classes.includes(x)},getAttribute:k=>attrs[k]??null,getClientRects:()=>n.hidden?[]:[{}],matches(s){return s==="#journalfolderroot"?attrs.id==="journalfolderroot":s==="[data-globalfolderid]"?!!attrs["data-globalfolderid"]:s==="[data-itemid]"?!!attrs["data-itemid"]:s==="li.dd-folder[data-globalfolderid]"?tagName==="LI"&&classes.includes("dd-folder")&&!!attrs["data-globalfolderid"]:s==="li.character[data-itemid]"?tagName==="LI"&&classes.includes("character")&&!!attrs["data-itemid"]:s===".name"?classes.includes("name"):false},closest(s){for(let p=n;p;p=p.parentElement)if(p.matches(s))return p;return null},querySelectorAll(s){return n.children.flatMap(c=>[...(c.matches(s)?[c]:[]),...c.querySelectorAll(s)])}};
+  const n={tagName,children:[],parentElement:parent,isConnected:true,textContent,classList:Object.assign([...classes],{contains:x=>classes.includes(x)}),getAttribute:k=>attrs[k]??null,getClientRects:()=>n.hidden?[]:[{}],matches(s){return s==="#journalfolderroot"?attrs.id==="journalfolderroot":s==="[data-globalfolderid]"?!!attrs["data-globalfolderid"]:s==="[data-itemid]"?!!attrs["data-itemid"]:s==="li.dd-folder[data-globalfolderid]"?tagName==="LI"&&classes.includes("dd-folder")&&!!attrs["data-globalfolderid"]:s==="li.character[data-itemid]"?tagName==="LI"&&classes.includes("character")&&!!attrs["data-itemid"]:s===".name"?classes.includes("name"):false},closest(s){for(let p=n;p;p=p.parentElement)if(p.matches(s))return p;return null},querySelectorAll(s){return n.children.flatMap(c=>[...(c.matches(s)?[c]:[]),...c.querySelectorAll(s)])}};
   if(parent)parent.children.push(n);return n;
  };
  const doc=node("DOCUMENT",[]),r=node("DIV",[],{id:"journalfolderroot"},"",doc);
  const f=node("LI",["dd-folder"],{"data-globalfolderid":"folder-npc"},"",r);
  node("DIV",["dd-content"],{},FOLDER,f);const l=node("OL",["dd-list"],{},"",f);l.hidden=!!opts.collapsed;
- const make=(parent,id,text,classes=["character"],attrs={})=>{const row=node("LI",classes,{"data-itemid":id,...attrs},"",parent);node("SPAN",["name"],{},text,row);return row};
+ const make=(parent,id,text,classes=["character"],attrs={})=>{const wrapper=opts.wrapper?node("LI",[],{},"",parent):parent;const row=node(opts.wrapper?"DIV":"LI",opts.untyped?[]:classes,{"data-itemid":id,...attrs},"",wrapper);node("SPAN",["name"],{},text,row);return row};
  make(l,"polvo","Polvo gigante");make(l,"white","Grande Besta Branca");make(l,"archived","Archived",["character"],{"data-archived":"true"});make(l,"handout","Handout",["handout"]);make(l,"hidden","Hidden").hidden=true;
  const sub=node("LI",["dd-folder"],{"data-globalfolderid":"nested"},"",l);node("DIV",["dd-content"],{},"Nested",sub);const sublist=node("OL",["dd-list"],{},"",sub);make(sublist,"nested-npc","Other NPC");
  const other=node("LI",["dd-folder"],{"data-globalfolderid":"other"},"",r);node("DIV",["dd-content"],{},opts.duplicate?FOLDER:"Outside",other);const otherList=node("OL",["dd-list"],{},"",other);make(otherList,"pc","Other PC");
@@ -52,3 +52,6 @@ test("10D1 rendered Journal inventory works without d20, only visible typed dire
 test("10D1 DOM fallback rejects collapsed, hidden, ambiguous and wrong campaign without model access",()=>{
  for(const [o,reason] of [[{collapsed:true},"folder_expand_required"],[{hideRoot:true},"journal_not_visible"],[{duplicate:true},"folder_ambiguous"],[{duplicateId:true},"member_schema"],[{wrongCampaign:true},"campaign_mismatch"]])assert.equal(domScan(o).reason,reason);
 });
+
+test("10D2 nested typed marker within direct list wrapper",()=>{const p=domScan({wrapper:true});assert.ok(validPreview(p));assert.deepEqual(p.members,[{characterId:"polvo",characterName:"Polvo gigante"}]);});
+test("10D2 untyped item markers remain excluded and report structural evidence",()=>{const p=domScan({untyped:true});assert.ok(validPreview(p));assert.equal(p.members.length,0);assert.ok(p.diagnostics.itemMarkers>0);assert.equal(p.diagnostics.typedCharacters,0);assert.ok(p.diagnostics.shapes.every(s=>typeof s.tag==="string"));});

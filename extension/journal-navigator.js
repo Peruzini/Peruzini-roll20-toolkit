@@ -34,7 +34,7 @@ function controlJournal(raw,mode){
   const roots=all(document,"#journalfolderroot").filter(visible);if(roots.length!==1)return fail("journal_not_visible");
   const folders=all(roots[0],"[data-globalfolderid]").filter(e=>e.getAttribute("data-globalfolderid")===a.folderId);
   if(folders.length!==1)return fail("folder_dom_not_unique");
-  const rows=all(folders[0],"li.character[data-itemid]").filter(e=>e.getAttribute("data-itemid")===a.characterId&&e.closest("[data-globalfolderid]")===folders[0]);
+  const rows=all(folders[0],"[data-itemid]").filter(e=>e.getAttribute("data-itemid")===a.characterId&&e.classList.contains("character")&&!e.classList.contains("handout")&&e.closest("[data-globalfolderid]")===folders[0]&&!e.classList.contains("archived")&&!e.classList.contains("is-archived")&&!["1","true"].includes(e.getAttribute("data-archived")));
   if(rows.length!==1)return fail("item_dom_not_unique");
   const names=all(rows[0],".name").filter(e=>e.closest("[data-itemid]")===rows[0]&&e.textContent.trim()===a.characterName&&visible(e));
   if(names.length!==1)return fail("item_control_not_unique_or_hidden");

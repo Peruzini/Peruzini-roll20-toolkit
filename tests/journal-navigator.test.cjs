@@ -45,7 +45,7 @@ test("10B comparison rejects truncated, unobserved or ambiguous native rows",()=
 });
 function domFixture(){
  let visibleDialog=false,opened=0,closed=0,tabbed=0,foreign=false,obstructed=false,dialogReplaced=false;
- const node=(attrs={},textContent="")=>({isConnected:true,disabled:false,tagName:"BUTTON",textContent,getAttribute:k=>attrs[k]??null,getClientRects:()=>[{}],getBoundingClientRect:()=>({left:10,top:10,right:30,bottom:30}),scrollIntoView(){},contains(e){return e===this},closest:()=>null,querySelectorAll:()=>[]});
+ const node=(attrs={},textContent="")=>({isConnected:true,disabled:false,tagName:"BUTTON",textContent,classList:{contains:x=>x==="character"&&attrs["data-itemid"]==="npc-a"},getAttribute:k=>attrs[k]??null,getClientRects:()=>[{}],getBoundingClientRect:()=>({left:10,top:10,right:30,bottom:30}),scrollIntoView(){},contains(e){return e===this},closest:()=>null,querySelectorAll:()=>[]});
  const folder=node({"data-globalfolderid":"folder-a"}),row=node({"data-itemid":"npc-a"}),name=node({},member.characterName),other=node({"data-characterid":"foreign"}),d=node({"data-characterid":"npc-a"}),replacement=node({"data-characterid":"npc-a"}),tab=node(),close=node(),root=node();
  let hit=name;root.querySelectorAll=()=>[folder];folder.querySelectorAll=()=>[row];row.closest=s=>s==="[data-globalfolderid]"?folder:null;row.querySelectorAll=()=>[name];name.closest=s=>s==="[data-itemid]"?row:null;
  name.click=()=>{opened++;visibleDialog=true};tab.click=()=>tabbed++;close.click=()=>{closed++;visibleDialog=false};tab.closest=close.closest=s=>s===".ui-dialog"?d:null;
