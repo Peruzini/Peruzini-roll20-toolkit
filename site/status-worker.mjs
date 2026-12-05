@@ -40,6 +40,7 @@ const commandTools = [
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
   },
 ];
+const journalTool={name:"consultar_inventario_autorizado",description:"Consulta somente nomes e IDs dos NPCs do lote local ativo em Porto Alvor. Sem argumentos, enfileira leitura; com requestId, recupera o resultado (waitMs opcional até 8000). Não abre fichas nem amplia autorização. Dados refletem o lote no instante da coleta.",inputSchema:{type:"object",properties:{requestId:{type:"string",format:"uuid"},waitMs:{type:"integer",minimum:0,maximum:8000}},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false}};
 const writeTools = [
   {
     name: 'editar_campos_ficha',
@@ -125,24 +126,25 @@ async function handleMcp(request, env) {
     case 'server/discover':
       return result({ supportedVersions: [protocolVersion], capabilities: { tools: {} } });
     case 'tools/list':
-      return result({ tools: [tool, ...commandTools, ...writeTools, acknowledgeTool, batchTool] });
+      return result({ tools: [tool, ...commandTools, ...writeTools, acknowledgeTool, batchTool,journalTool] });
     case 'tools/call': {
       const name = message.params?.name;
-      if ([...commandTools,...writeTools,acknowledgeTool,batchTool].some(t=>t.name===name)) {
-        const args=message.params.arguments, keys=name==='criar_registros_em_lote'?(Object.hasOwn(args??{},'operationId')?['campaignId','characterId','rows','operationId']:['campaignId','characterId','rows']):name==='confirmar_consumo_resultado'?['requestId','receipt']:name==='solicitar_leitura_ficha'?(Object.hasOwn(args??{},'selection')?['campaignId','characterId','selection']:['campaignId','characterId']):name==='editar_campos_ficha'?['campaignId','characterId','edits']:name==='gerenciar_linhas_ficha'?['campaignId','characterId','rowAction']:Object.hasOwn(args??{},'waitMs')?['requestId','waitMs']:['requestId'];
+      if ([...commandTools,...writeTools,acknowledgeTool,batchTool,journalTool].some(t=>t.name===name)) {
+        const args=message.params.arguments, keys=name==='consultar_inventario_autorizado'&&!Object.hasOwn(args??{},'requestId')?[]:name==='criar_registros_em_lote'?(Object.hasOwn(args??{},'operationId')?['campaignId','characterId','rows','operationId']:['campaignId','characterId','rows']):name==='confirmar_consumo_resultado'?['requestId','receipt']:name==='solicitar_leitura_ficha'?(Object.hasOwn(args??{},'selection')?['campaignId','characterId','selection']:['campaignId','characterId']):name==='editar_campos_ficha'?['campaignId','characterId','edits']:name==='gerenciar_linhas_ficha'?['campaignId','characterId','rowAction']:Object.hasOwn(args??{},'waitMs')?['requestId','waitMs']:['requestId'];
         if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==keys.length||keys.some(k=>k==='waitMs'?(!Number.isSafeInteger(args[k])||args[k]<0||args[k]>8000):k==='rows'?!validBatch(args[k]):k==='selection'?!validSelection(args[k]):k==='edits'?!Array.isArray(args[k]):k==='rowAction'?(!args[k]||typeof args[k]!=='object'||Array.isArray(args[k])):typeof args[k]!=='string'))return error(-32602,'Argumentos inválidos');
         const owner=ownerForRequest(request,env);
         if(!owner)return result({isError:true,content:[{type:'text',text:'Acesso reservado ao proprietário autenticado.'}]});
         try{
           const channel=createCommandChannel({store:createD1Store(env.DB)});
           let response;
-          if(name==='criar_registros_em_lote')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},null,null,null,args.rows,args.operationId??null);
+          if(name==='consultar_inventario_autorizado'&&!Object.hasOwn(args,'requestId'))response=await channel.enqueue(owner,{campaignId:'21274538',characterId:'journal-authorized'},null,null,null,null,null,true);
+          else if(name==='criar_registros_em_lote')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},null,null,null,args.rows,args.operationId??null);
           else if(name==='confirmar_consumo_resultado')response=await channel.acknowledge(owner,args.requestId,args.receipt);
            else if(name==='solicitar_leitura_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},null,null,args.selection??null);
           else if(name==='editar_campos_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},args.edits);
           else if(name==='gerenciar_linhas_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},null,args.rowAction);
           else {
-            const expected=name==='obter_resultado_escrita'?'write':'read_open_sheet',deadline=Date.now()+(args.waitMs??0);
+            const expected=name==='consultar_inventario_autorizado'?'read_authorized_journal':name==='obter_resultado_escrita'?'write':'read_open_sheet',deadline=Date.now()+(args.waitMs??0);
             response=await channel.collect(owner,args.requestId,expected);
             while(['queued','claimed'].includes(response.status)&&Date.now()<deadline&&!request.signal.aborted){
               await new Promise(resolve=>setTimeout(resolve,Math.min(500,Math.max(0,deadline-Date.now()))));

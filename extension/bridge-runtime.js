@@ -17,6 +17,7 @@ const pump=PeruziniBridgePump.createPump({
   const live=(await chrome.storage.local.get(PeruziniBridgeAgent.STORAGE_KEY))[PeruziniBridgeAgent.STORAGE_KEY];
   return live?.deviceId===p.deviceId&&live.token===p.token&&live.expiresAt>Date.now()&&await permission();
  },
+ validateInventoryResult:result=>journalController.verifyInventoryResult(result),
  execute:command=>journalController.execute(command)
 });
 const bridgeAgent=PeruziniBridgeAgent.createAgent({chromeApi:chrome,client:bridgeClient,getConsumerStatus:()=>pump.status(),onHeartbeat:credential=>{pump.start(credential);}});

@@ -53,10 +53,22 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
   }catch(e){return {state:"journal_blocked",reason:/^[a-z_]{1,60}$/.test(e?.message||"")?e.message:"approval_failed"}}
   finally{busy=false}
  };
+ const authorizedInventory=async()=>{
+  const g=await get(KEY);if(!g||await get(INFLIGHT)||!await current(g))return null;
+  const p=await inventory(),t=await chromeApi.tabs.get(g.context.tabId),ctx={tabId:t.id,windowId:t.windowId,url:t.url};
+  if(!t.active||!scope.validPreview(p)||!Array.isArray(g.members)||!g.members.length||g.members.length>12||!g.members.every(m=>scope.permits(g,p,{campaignId:g.campaignId,characterId:m.characterId},ctx,clock()))||!await current(g)||await get(INFLIGHT))return null;
+  return {campaignId:g.campaignId,folderName:p.folderName,missionFolderName:p.missionFolderName,members:g.members.map(m=>({characterId:m.characterId,characterName:m.characterName})),observedAt:clock(),expiresAt:g.expiresAt};
+ };
+ const verifyInventoryResult=async result=>{try{const data=await authorizedInventory(),d=result?.data;return !!data&&!!d&&data.campaignId===d.campaignId&&data.folderName===d.folderName&&data.missionFolderName===d.missionFolderName&&data.expiresAt===d.expiresAt&&JSON.stringify(data.members)===JSON.stringify(d.members)&&Number.isSafeInteger(d.observedAt)&&d.observedAt<=clock()&&d.expiresAt>clock()}catch{return false}};
  const execute=async c=>{
   if(busy)return block(c,"journal_busy");busy=true;
   let managed=false;
   try{
+   if(c?.type==="read_authorized_journal"){
+    if(c.version!=="r20-bridge-1"||!Number.isSafeInteger(c.expiresAt)||c.expiresAt<=clock()||c.target?.campaignId!==scope.CAMPAIGN||c.target?.characterId!=="journal-authorized")return block(c,"journal_inventory_command_invalid");
+    const data=await authorizedInventory();if(!data||clock()>=c.expiresAt)return block(c,"journal_inventory_not_authorized");
+    return {version:c.version,requestId:c.requestId,target:c.target,status:"ok",data,error:null};
+   }
    const g=await get(KEY),previous=await get(INFLIGHT);
    if(previous)return block(c,"journal_recovery_required");
    if(!g)return await manualExecute(c);
@@ -88,7 +100,7 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
  // Explicit recovery button only clears local lock after all dialogs are
  // closed; no write retry or deletion. User must inspect prior outcome first.
  const recover=async()=>{if(busy)return {state:"journal_blocked",reason:"busy"};busy=true;try{if(await get(KEY))return {state:"journal_blocked",reason:"cancel_first"};const flight=await get(INFLIGHT);if(!flight)return {state:"journal_idle"};const p=await inventory();if(!scope.validPreview(p))return {state:"journal_blocked",reason:"journal_unverified"};const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>{try{return new URL(t.url).origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(new URL(t.url).pathname)}catch{return false}});if(tabs.length!==1||!tabs[0].active)return {state:"journal_blocked",reason:"editor_not_active"};const r=await chromeApi.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:()=>{const open=Array.from(document.querySelectorAll(".ui-dialog")).some(d=>d.getClientRects().length&&getComputedStyle(d).visibility!=="hidden"&&getComputedStyle(d).display!=="none");if(open)return false;delete globalThis.__peruziniJournalNavigator10B;return true}});if(r.length!==1||r[0].frameId!==0||r[0].result!==true)return {state:"journal_blocked",reason:"close_open_dialogs"};await writer.clear();await store.remove(INFLIGHT);return {state:"journal_idle"}}finally{busy=false}};
- return {approve,cancel,execute,authorize,manualArm,status,recover};
+ return {approve,cancel,execute,authorize,manualArm,status,recover,verifyInventoryResult};
 }
 const api={createController,allowed,KEY,INFLIGHT,DIAG};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniJournalBatch=api;
 })(globalThis);

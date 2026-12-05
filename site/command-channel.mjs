@@ -9,7 +9,9 @@ const uuid=x=>typeof x==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9
 const object=x=>!!x&&typeof x==="object"&&!Array.isArray(x);
 const exact=(o,keys)=>object(o)&&Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
 const targetOk=t=>exact(t,["campaignId","characterId"])&&id(t.campaignId)&&id(t.characterId);
+const journalTarget={campaignId:"21274538",characterId:"journal-authorized"};
 const same=(a,b)=>targetOk(a)&&targetOk(b)&&a.campaignId===b.campaignId&&a.characterId===b.characterId;
+const validJournalData=(d,now)=>exact(d,["campaignId","folderName","missionFolderName","members","observedAt","expiresAt"])&&d.campaignId===journalTarget.campaignId&&d.folderName==="Peruzini NPC"&&d.missionFolderName==="A Maldição de Porto Alvor"&&Number.isSafeInteger(d.observedAt)&&Number.isSafeInteger(d.expiresAt)&&d.observedAt<=now+5000&&d.expiresAt>now&&d.expiresAt>=d.observedAt&&d.expiresAt-d.observedAt<=1800000&&Array.isArray(d.members)&&d.members.length>=1&&d.members.length<=12&&new Set(d.members.map(m=>m?.characterId)).size===d.members.length&&d.members.every(m=>exact(m,["characterId","characterName"])&&id(m.characterId)&&m.characterId!==journalTarget.characterId&&typeof m.characterName==="string"&&m.characterName.length>0&&m.characterName.length<=160&&m.characterName.trim()===m.characterName&&!/[\u0000-\u001f]/.test(m.characterName)&&!m.characterName.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().includes("besta branca"));
 const fail=code=>Object.assign(Error(code),{code});
 const hash=async x=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(x))),b=>b.toString(16).padStart(2,"0")).join("");
 const writeType=t=>["edit_sheet_fields","manage_sheet_row","fill_backpack_weight","create_sheet_rows"].includes(t);
@@ -56,7 +58,9 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
  const authenticate=async (deviceId,token)=>{if(!uuid(deviceId)||typeof token!=="string"||! /^[0-9a-f]{64}$/.test(token))throw fail("unauthorized");return {deviceId,tokenHash:await hash(token)};};
  const guard=(s,now,a)=>{const d=s.device;if(!d||d.id!==a.deviceId||d.tokenHash!==a.tokenHash||d.expiresAt<=now)throw fail("unauthorized");};
  return {
-  async enqueue(owner,target,edits=null,rowAction=null,selection=null,rows=null,operationId=null){
+  async enqueue(owner,target,edits=null,rowAction=null,selection=null,rows=null,operationId=null,journal=false){
+   if(journal!==false&&(journal!==true||!same(target,journalTarget)||[edits,rowAction,selection,rows,operationId].some(x=>x!==null)))throw fail("invalid_target");
+   if(!journal&&same(target,journalTarget))throw fail("invalid_target");
    if(operationId!==null&&(rows===null||!uuid(operationId)))throw fail("invalid_operation_id");
    if(rows!==null&&(!validBatch(rows)||edits!==null||rowAction!==null||selection!==null))throw fail("invalid_batch");
    if(selection!==null&&(!validSelection(selection)||edits!==null||rowAction!==null))throw fail("invalid_selection");
@@ -76,7 +80,7 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
     const d=s.device;if(!d||d.expiresAt<=now||!Number.isSafeInteger(d.lastSeen)||d.lastSeen>now||now-d.lastSeen>90000)throw fail("device_offline");if(list.filter(c=>c.phase!=="acknowledged").length>=MAX_RECORDS)throw fail("queue_capacity");
     if(list.filter(c=>!terminal(c)).length>=MAX_PENDING)throw fail("command_busy");
     if(list.some(c=>c.command.requestId===requestId))throw fail("invalid_request_id");
-    const command={version:VERSION,requestId,type:rows!==null?"create_sheet_rows":rowAction!==null?"manage_sheet_row":edits===null?"read_open_sheet":"edit_sheet_fields",target,...(edits===null?{}:{edits}),...(rowAction===null?{}:{rowAction}),...(selection===null?{}:{selection}),...(rows===null?{}:{rows}),issuedAt:now,expiresAt:now+(edits===null&&rowAction===null&&rows===null?TTL:120000)};
+    const command={version:VERSION,requestId,type:journal?"read_authorized_journal":rows!==null?"create_sheet_rows":rowAction!==null?"manage_sheet_row":edits===null?"read_open_sheet":"edit_sheet_fields",target,...(edits===null?{}:{edits}),...(rowAction===null?{}:{rowAction}),...(selection===null?{}:{selection}),...(rows===null?{}:{rows}),issuedAt:now,expiresAt:now+(edits===null&&rowAction===null&&rows===null?TTL:120000)};
     const next=withRecords(s,[...list,{phase:"queued",deviceId:d.id,command,...(operationDigest===null?{}:{operationDigest})}]);
     const reserved=reservedBytes(records(next));
     if(bytes(next)+reserved>MAX_STATE_BYTES)throw fail("queue_capacity");
@@ -105,7 +109,9 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
     if(!exact(result,["version","requestId","status","target","data","error"])||result.version!==VERSION||result.requestId!==cmd.requestId||!same(result.target,cmd.target)||!["ok","unavailable","identity_mismatch","ambiguous","error"].includes(result.status))throw fail("invalid_result");
     if(result.status==="ok"){
      const d=result.data;
-     if(cmd.type==="create_sheet_rows"){
+     if(cmd.type==="read_authorized_journal"){
+      if(result.error!==null||!validJournalData(d,now))throw fail("invalid_result");
+     }else if(cmd.type==="create_sheet_rows"){
       if(result.error!==null||!validBatchResult(d,cmd.rows))throw fail("invalid_result");
      }else if(cmd.type==="manage_sheet_row"){
       const a=cmd.rowAction;
@@ -115,7 +121,7 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
      }else if(result.error!==null||!object(d)||d.schemaVersion!=="0.3.0"||d.identity?.campaignId!==cmd.target.campaignId||d.identity?.characterId!==cmd.target.characterId||d.coverage?.status!=="partial"||!object(d.sections)||!object(d.repeated)||(cmd.selection?!validSelectedData(d,cmd.selection):Object.hasOwn(d.coverage,"selection"))||new TextEncoder().encode(JSON.stringify(d)).byteLength>MAX_BYTES)throw fail("invalid_result");
     }else if(result.data!==null||typeof result.error!=="string"||!result.error.length||result.error.length>200)throw fail("invalid_result");
     if(new TextEncoder().encode(JSON.stringify(result)).byteLength>MAX_BYTES+4096)throw fail("invalid_result");
-    return {state:put({...s,device:{...s.device,lastResult:now}},{...c,phase:"completed",result,finishedAt:now,retainUntil:now+RESULT_TTL}),result:{accepted:true}};
+    return {state:put({...s,device:{...s.device,lastResult:now}},{...c,phase:"completed",result,finishedAt:now,retainUntil:cmd.type==="read_authorized_journal"&&result.status==="ok"?Math.min(now+RESULT_TTL,result.data.expiresAt):now+RESULT_TTL}),result:{accepted:true}};
    });
   },
   async collect(owner,requestId,expectedType="read_open_sheet"){

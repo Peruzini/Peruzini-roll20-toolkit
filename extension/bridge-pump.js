@@ -1,7 +1,7 @@
 (function(root){
 "use strict";
 const KEY="peruziniBridgeResultOutbox06",RETENTION=30*60000;
-function createPump({chromeApi,client,execute,enabled,credentialCurrent,clock=Date.now,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),budgetMs=24000}){
+function createPump({chromeApi,client,execute,enabled,credentialCurrent,validateInventoryResult=async()=>false,clock=Date.now,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),budgetMs=24000}){
  const store=chromeApi.storage.session;
  let running=null,generation=0,last={state:"idle",at:null,httpStatus:null};
  const status=(state,httpStatus=null)=>{last={state,at:clock(),httpStatus:Number.isInteger(httpStatus)?httpStatus:null};};
@@ -18,6 +18,9 @@ function createPump({chromeApi,client,execute,enabled,credentialCurrent,clock=Da
    if(box.type==="read_open_sheet"&&box.result.status==="ok"&&!await enabled()){
     box={...box,result:errorResult(box.result,"read_disabled_before_submission")};
     await store.set({[KEY]:box});
+   }
+   if(box.type==="read_authorized_journal"&&box.result.status==="ok"&&!await validateInventoryResult(box.result)){
+    box={...box,result:errorResult(box.result,"journal_inventory_revoked_before_submission")};await store.set({[KEY]:box});
    }
    try{
     await client.submit(p,box.result);
