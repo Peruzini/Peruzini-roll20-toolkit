@@ -17,6 +17,14 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
  let busy=false,epoch=0,active=null;
  const get=async k=>(await store.get(k))[k];
  const block=(c,reason)=>({version:c.version,requestId:c.requestId,target:c.target,status:"error",data:null,error:reason});
+ // Preserve only known, machine-generated error formats; never echo text,
+ // field values, arbitrary exception messages or full mutation payloads.
+ const writerReason=value=>{
+  if(typeof value!=="string"||value.length>145)return null;
+  const safe=/^(?:(?:preflight(?:\[\d{1,2}\])?|precondition:[a-z_]{1,40}|write_uncertain_read_before_retry:[a-z_]{1,40}):)?[a-z_]{1,64}(?::[a-z][a-z0-9_]{0,63})?$/;
+  if(!safe.test(value))return null;
+  return value;
+ };
  const current=async g=>{const live=await get(KEY);return !!g&&live?.grantId===g.grantId&&JSON.stringify(live)===JSON.stringify(g)&&clock()<g.expiresAt&&await enabled()};
  const verify=async(g,t)=>{
   if(!await current(g))return false;
@@ -77,17 +85,23 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
    await store.set({[INFLIGHT]:{grantId:g.grantId,requestId:c.requestId,target:c.target}});
    if(!await current(g))return block(c,"journal_grant_revoked");
    active={grant:g,target:c.target};
-   const nav=navigatorFactory(current);
+   const nav=navigatorFactory(current);let operationFailure=null;
    const r=await nav.roundTrip(g,c.target,async guard=>{
     await guard();if(!await authorize(c.target))throw Error("grant_revoked");
     if(c.type!=="read_open_sheet"){
      const a=await writer.arm();if(a?.state!=="write_enabled")throw Error("writer_arm_failed");
      await guard();if(!await authorize(c.target))throw Error("grant_revoked");
     }
-    const result=await manualExecute(c);await writer.clear();return result;
+    const result=await manualExecute(c);
+    if(result?.status!=="ok"||result?.data?.outcome==="partial"){
+     const reason=writerReason(result?.error);
+     const diagnostic=writer.diagnostic?.();
+     operationFailure={type:c.type,status:result?.status==="ok"?"partial":"error",reason:reason??"writer_error_unclassified",...(diagnostic?{control:diagnostic}:{})};
+    }
+    await writer.clear();return result;
    },c.expiresAt);
-   if(r?.diagnostic)await store.set({[DIAG]:r.diagnostic});
-   if(r?.state!=="verified"){await store.remove(KEY);const d=r?.diagnostic,safe=x=>typeof x==="string"&&/^[a-z_]{1,60}$/.test(x)?x:"unknown";const context=d?":"+safe(d.cycle)+":"+safe(d.phase)+":"+safe(d.step):"";return block(c,("journal_"+(r?.recoveryRequired?"execution_uncertain":"navigation_blocked")+context+":"+safe(r?.reason)).slice(0,200))}
+   if(r?.diagnostic)await store.set({[DIAG]:{...r.diagnostic,...(operationFailure?{operationFailure}:{})}});
+   if(r?.state!=="verified"){await store.remove(KEY);const d=r?.diagnostic,safe=x=>typeof x==="string"&&/^[a-z_]{1,60}$/.test(x)?x:"unknown";const context=d?":"+safe(d.cycle)+":"+safe(d.phase)+":"+safe(d.step):"";return block(c,("journal_"+(r?.recoveryRequired?"execution_uncertain":"navigation_blocked")+context+":"+safe(r?.reason)+(operationFailure?":"+operationFailure.reason:"")).slice(0,200))}
    await store.remove(INFLIGHT);
    // Existing server contracts require persistenceConfirmed:false in write
    // results. Do not modify payload; reopening was verified locally.

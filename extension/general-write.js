@@ -411,9 +411,9 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
    if(!(rowMode?validRowCommand(cmd,clock()):validCommand(cmd,clock())))throw Error("invalid_command");
    const base={version:VERSION,requestId:cmd.requestId,target:cmd.target};
    const reject=error=>({...base,status:"error",data:null,error});
+   lastDiagnostic=null;
    const g=(await store.get(KEY))[KEY];if(!g||!match(g.target,cmd.target)||(internal?.session&&g.sessionId!==internal.session))return reject("write_session_missing");
    let dbg=null,attempted=false,phase="context";const results=[];
-   lastDiagnostic=null;
    const remember=(index,p)=>{
     if(!p?.diagnostic)return;
     // Sanitized class categories only; no sheet values, DOM text or credentials.
@@ -437,7 +437,7 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
     else for(const [index,e] of cmd.edits.entries()){
      await verify(c,cmd.expiresAt,g);
      const p=await locate(c,e,"prepare",e.before,cmd.expiresAt);
-     if(p?.status!=="ready")return reject("preflight["+index+"]:"+ (p?.reason||"control_unavailable"));
+     if(p?.status!=="ready"){remember(index,p);return reject("preflight["+index+"]:"+ (p?.reason||"control_unavailable"));}
      const q=await locate(c,e,"point",e.before,cmd.expiresAt);remember(index,q);
      if(q?.status!=="ready")return reject("preflight["+index+"]:"+(q?.reason||"pointer_failed"));
      await pointer(c,q.point);
