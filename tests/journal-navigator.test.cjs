@@ -1,0 +1,65 @@
+const test=require("node:test"),assert=require("node:assert/strict"),vm=require("node:vm");
+const {createNavigator,controlJournal,comparable}=require("../extension/journal-navigator.js");
+const {approve,CAMPAIGN,FOLDER}=require("../extension/journal-scope.js");
+const target={campaignId:CAMPAIGN,characterId:"npc-a"},member={characterId:"npc-a",characterName:"Polvo gigante"},context={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},p={state:"journal_preview",campaignId:CAMPAIGN,folderName:FOLDER,folderId:"folder-a",members:[member]},now=1000,grant=approve(p,[target.characterId],context,now,"grant-a");
+const keys={npctrait:"npcTraits",npcaction:"npcActions",npcbonusaction:"npcBonusActions",npcreaction:"npcReactions","npcaction-l":"npcLegendaryActions","npcaction-m":"npcMythicActions"};
+const snap={identity:{...target,characterName:member.characterName},sections:{npcCombat:{npc_ac:"12"}},repeated:Object.fromEntries(Object.values(keys).map(k=>[k,{status:"not-observed",rows:[]}])),coverage:{sheetMode:"npc",npcNativeRows:Object.keys(keys).map(section=>({section,count:0,rows:[],truncated:false}))}};
+function fixture(opts={}){
+ let open=false,claimed=false,reads=0,calls=[],checks=0,token=0;
+ const tab={id:1,windowId:2,url:context.url,active:true};
+ const chromeApi={tabs:{get:async()=>tab},scripting:{executeScript:async({func,args,target:frame})=>{
+  assert.equal(func,controlJournal);assert.deepEqual(frame,{tabId:1,frameIds:[0]});const [raw,mode]=args,a=JSON.parse(raw);assert.equal(a.characterId,"npc-a");assert.equal(a.folderId,"folder-a");calls.push(mode);
+  let state="ready",reason;
+  if(mode==="idle"&&open){state="blocked";reason="dialog_already_open"}
+  if(mode==="open"){open=true;claimed=false;state="dispatched"}
+  if(mode==="claim"){claimed=true;state="claimed"}
+  if(mode==="sheet")state="dispatched";
+  if(mode==="verify")assert.ok(open&&claimed);
+  if(mode==="close"){assert.ok(open&&claimed);open=false;state="dispatched"}
+  if(mode==="wait_closed")state="closed";
+  return [{frameId:0,result:{state,reason}}];
+ }}};
+ const reader={scan:async()=>({resolved:open?{status:"identified-candidate",candidateCount:1,identity:{...target,characterId:opts.wrongIdentity?"foreign":"npc-a",characterName:member.characterName,sheetMode:opts.pc?"pc":"npc"}}:{status:"unknown",candidateCount:opts.preexisting?1:0}}),read:async(_t,_s,check)=>{await check();reads++;return reads===2&&opts.changed?{...snap,sections:{npcCombat:{npc_ac:"13"}}}:snap}};
+ const nav=createNavigator({chromeApi,reader,identity:{targetMatches:(s,t)=>s.identity?.campaignId===t.campaignId&&s.identity?.characterId===t.characterId},enabled:async()=>true,grantCurrent:async()=>!opts.revoke||++checks<opts.revoke,clock:()=>now,sleep:async()=>{},nonce:()=>"token-"+(++token),inventory:async()=>opts.moved?{...p,members:[]}:p});
+ return {nav,calls,reads:()=>reads};
+}
+test("10B two exact native opens, identity reads and closes prove equal reopened data",async()=>{
+ const f=fixture(),r=await f.nav.roundTrip(grant,target);assert.equal(r.state,"verified");assert.equal(r.persistenceConfirmed,true);assert.equal(f.reads(),2);assert.equal(f.calls.filter(x=>x==="open").length,2);assert.equal(f.calls.filter(x=>x==="close").length,2);
+});
+test("10B preexisting sheet, unapproved ID, changed membership and revoked grant block before open",async()=>{
+ for(const [o,t] of [[{preexisting:true},target],[{}, {...target,characterId:"foreign"}],[{moved:true},target],[{revoke:1},target]]){
+  const f=fixture(o),r=await f.nav.roundTrip(grant,t);assert.equal(r.state,"blocked");assert.ok(!f.calls.includes("open"));assert.ok(!f.calls.includes("close"));
+ }
+});
+test("10B wrong NPC identity or PC mode never closes or reads the dialog; uncertain state stops retry",async()=>{
+ for(const o of [{wrongIdentity:true},{pc:true}]){
+  const f=fixture(o),r=await f.nav.roundTrip(grant,target);assert.equal(r.state,"blocked");assert.equal(r.recoveryRequired,true);assert.equal(f.reads(),0);assert.ok(!f.calls.includes("close"));const n=f.calls.length;assert.equal((await f.nav.roundTrip(grant,target)).reason,"recovery_required");assert.equal(f.calls.length,n);
+ }
+});
+test("10B changed reopened snapshot stops without closing second dialog; no claim of persistence",async()=>{
+ const f=fixture({changed:true}),r=await f.nav.roundTrip(grant,target);assert.equal(r.reason,"snapshot_changed");assert.equal(r.persistenceConfirmed,undefined);assert.equal(f.calls.filter(x=>x==="close").length,1);
+});
+test("10B comparison rejects truncated, unobserved or ambiguous native rows",()=>{
+ assert.equal(comparable(snap),comparable(JSON.parse(JSON.stringify(snap))));
+ for(const rows of [[],[...snap.coverage.npcNativeRows,snap.coverage.npcNativeRows[0]],snap.coverage.npcNativeRows.map((g,i)=>i?g:{...g,truncated:true}),snap.coverage.npcNativeRows.map((g,i)=>i?g:{...g,count:1,rows:[{rowId:"row-a"}]})])assert.throws(()=>comparable({...snap,coverage:{...snap.coverage,npcNativeRows:rows}}));
+});
+function domFixture(){
+ let visibleDialog=false,opened=0,closed=0,tabbed=0,foreign=false,obstructed=false,dialogReplaced=false;
+ const node=(attrs={},textContent="")=>({isConnected:true,disabled:false,tagName:"BUTTON",textContent,getAttribute:k=>attrs[k]??null,getClientRects:()=>[{}],getBoundingClientRect:()=>({left:10,top:10,right:30,bottom:30}),scrollIntoView(){},contains(e){return e===this},closest:()=>null,querySelectorAll:()=>[]});
+ const folder=node({"data-globalfolderid":"folder-a"}),row=node({"data-itemid":"npc-a"}),name=node({},member.characterName),other=node({"data-characterid":"foreign"}),d=node({"data-characterid":"npc-a"}),replacement=node({"data-characterid":"npc-a"}),tab=node(),close=node(),root=node();
+ let hit=name;root.querySelectorAll=()=>[folder];folder.querySelectorAll=()=>[row];row.closest=s=>s==="[data-globalfolderid]"?folder:null;row.querySelectorAll=()=>[name];name.closest=s=>s==="[data-itemid]"?row:null;
+ name.click=()=>{opened++;visibleDialog=true};tab.click=()=>tabbed++;close.click=()=>{closed++;visibleDialog=false};tab.closest=close.closest=s=>s===".ui-dialog"?d:null;
+ d.querySelectorAll=s=>s.includes("charsheet")?[tab]:s===".ui-dialog-titlebar-close"?[close]:[];d.getClientRects=()=>visibleDialog?[{}]:[];
+ const doc={querySelectorAll:s=>s==="#journalfolderroot"?[root]:s===".ui-dialog"?(visibleDialog?[foreign?other:dialogReplaced?replacement:d]:[]):[],elementFromPoint:()=>obstructed?other:hit};
+ const sandbox={document:doc,getComputedStyle:()=>({visibility:"visible",display:"block"}),innerWidth:100,innerHeight:100,Date:{now:()=>now}};const run=vm.runInNewContext("("+controlJournal.toString()+")",sandbox);const a={folderId:"folder-a",characterId:"npc-a",characterName:member.characterName,nonce:"token-a",deadline:now+10000};
+ return {call:(mode,patch={})=>run(JSON.stringify({...a,...patch}),mode),hitTab:()=>{hit=tab},hitClose:()=>{hit=close},obstruct:()=>{obstructed=true},foreign:()=>{foreign=true},replace:()=>{dialogReplaced=true},preopen:()=>{visibleDialog=true},counts:()=>[opened,tabbed,closed]};
+}
+test("10B injected native DOM controller owns only opened matching dialog",()=>{
+ const f=domFixture();assert.equal(f.call("idle").state,"ready");assert.equal(f.call("close").reason,"ownership");assert.equal(f.call("open").state,"dispatched");assert.equal(f.call("claim").state,"claimed");f.hitTab();assert.equal(f.call("sheet").state,"dispatched");assert.equal(f.call("verify").state,"ready");f.hitClose();assert.equal(f.call("close").state,"dispatched");assert.equal(f.call("wait_closed").state,"closed");assert.deepEqual(f.counts(),[1,1,1]);
+});
+test("10B injected controller refuses obstructed open, foreign or replaced dialog and wrong nonce",()=>{
+ const a=domFixture();a.obstruct();assert.equal(a.call("open").reason,"item_obstructed");assert.deepEqual(a.counts(),[0,0,0]);
+ const b=domFixture();b.preopen();assert.equal(b.call("open").reason,"dialog_already_open");assert.equal(b.call("close").reason,"ownership");
+ const c=domFixture();c.call("open");c.foreign();assert.equal(c.call("claim").reason,"foreign_dialog");assert.deepEqual(c.counts(),[1,0,0]);
+ const d=domFixture();d.call("open");d.call("claim");assert.equal(d.call("close",{nonce:"other"}).reason,"ownership");d.replace();assert.equal(d.call("close").reason,"dialog_replaced");assert.deepEqual(d.counts(),[1,0,0]);
+});

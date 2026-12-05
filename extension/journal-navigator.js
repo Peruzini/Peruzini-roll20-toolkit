@@ -1,0 +1,153 @@
+(function(root){"use strict";
+const scope=typeof module!=="undefined"&&module.exports?require("./journal-scope.js"):root.PeruziniJournalScope;
+const validId=x=>typeof x==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(x);
+// Isolated world, fixed selectors only. Ownership is an in-memory reference to
+// the exact dialog created during this navigation, not a mutable DOM attribute.
+function controlJournal(raw,mode){
+ const fail=reason=>({state:"blocked",reason});
+ let a;try{a=JSON.parse(raw)}catch{return fail("payload")}
+ const valid=x=>typeof x==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(x);
+ if(!a||!valid(a.folderId)||!valid(a.characterId)||!valid(a.nonce)||typeof a.characterName!=="string"||a.characterName.length>160||!Number.isSafeInteger(a.deadline)||Date.now()>=a.deadline)return fail("scope");
+ const visible=e=>!!(e?.isConnected&&e.getClientRects().length&&getComputedStyle(e).visibility==="visible"&&getComputedStyle(e).display!=="none");
+ const all=(el,s)=>Array.from(el.querySelectorAll(s));
+ const dialogs=all(document,".ui-dialog").filter(visible);
+ const key="__peruziniJournalNavigator10B";
+ const owned=globalThis[key];
+ function matchesDialog(d){
+  const markers=all(d,"[data-characterid],[data-character-id]").filter(e=>e.closest(".ui-dialog")===d);
+  const ids=[d,...markers].flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);
+  return ids.length>0&&ids.every(x=>x===a.characterId);
+ }
+ function click(e){
+  if(!visible(e)||e.disabled||e.getAttribute("aria-disabled")==="true"||e.closest("[inert]"))return false;
+  // Scroll and hit-test the exact element, never its neighbor or an overlay.
+  e.scrollIntoView({block:"nearest",inline:"nearest"});
+  const r=e.getBoundingClientRect(),left=Math.max(0,r.left),top=Math.max(0,r.top),right=Math.min(innerWidth,r.right),bottom=Math.min(innerHeight,r.bottom);
+  if(right<=left||bottom<=top)return false;
+  const hit=document.elementFromPoint((left+right)/2,(top+bottom)/2);
+  if(hit!==e&&!e.contains(hit))return false;
+  e.click();return true;
+ }
+ if(mode==="idle")return dialogs.length?fail("dialog_already_open"):{state:"ready"};
+ if(mode==="open"){
+  if(dialogs.length||owned)return fail("dialog_already_open");
+  const roots=all(document,"#journalfolderroot").filter(visible);if(roots.length!==1)return fail("journal_not_visible");
+  const folders=all(roots[0],"[data-globalfolderid]").filter(e=>e.getAttribute("data-globalfolderid")===a.folderId);
+  if(folders.length!==1)return fail("folder_dom_not_unique");
+  const rows=all(folders[0],"li.character[data-itemid]").filter(e=>e.getAttribute("data-itemid")===a.characterId&&e.closest("[data-globalfolderid]")===folders[0]);
+  if(rows.length!==1)return fail("item_dom_not_unique");
+  const names=all(rows[0],".name").filter(e=>e.closest("[data-itemid]")===rows[0]&&e.textContent.trim()===a.characterName&&visible(e));
+  if(names.length!==1)return fail("item_control_not_unique_or_hidden");
+  // Record pending ownership before dispatch. Never issue a second open on timeout.
+  globalThis[key]={nonce:a.nonce,characterId:a.characterId,dialog:null};
+  if(!click(names[0])){delete globalThis[key];return fail("item_obstructed")}
+  return {state:"dispatched"};
+ }
+ if(!owned||owned.nonce!==a.nonce||owned.characterId!==a.characterId)return fail("ownership");
+ if(mode==="wait_closed"){
+  if(dialogs.length===0&&owned.closing&&(!owned.dialog||!visible(owned.dialog))){delete globalThis[key];return {state:"closed"}}
+  return dialogs.some(d=>d!==owned.dialog)?fail("foreign_dialog"):{state:"waiting"};
+ }
+ if(dialogs.length===0)return mode==="claim"?{state:"waiting"}:fail("dialog_missing");
+ if(dialogs.length!==1||!matchesDialog(dialogs[0]))return fail("foreign_dialog");
+ const d=dialogs[0];
+ if(mode==="claim"){
+  if(owned.dialog&&owned.dialog!==d)return fail("dialog_replaced");
+  owned.dialog=d;return {state:"claimed"};
+ }
+ if(owned.dialog!==d||owned.closing)return fail("dialog_replaced");
+ if(mode==="verify")return {state:"ready"};
+ if(mode==="sheet"){
+  const tabs=all(d,'.characterviewer a[data-tab="charsheet"]').filter(e=>e.closest(".ui-dialog")===d&&visible(e));
+  if(tabs.length!==1)return fail("sheet_tab_not_unique");
+  if(!click(tabs[0]))return fail("sheet_tab_obstructed");
+  return {state:"dispatched"};
+ }
+ if(mode==="close"){
+  const buttons=all(d,".ui-dialog-titlebar-close").filter(e=>e.closest(".ui-dialog")===d&&visible(e)&&["A","BUTTON"].includes(e.tagName));
+  if(buttons.length!==1)return fail("close_not_unique");
+  owned.closing=true;
+  if(!click(buttons[0])){owned.closing=false;return fail("close_obstructed")}
+  return {state:"dispatched"};
+ }
+ return fail("mode");
+}
+function canonical(v){if(Array.isArray(v))return v.map(canonical);if(v&&typeof v==="object")return Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])]));return v;}
+function comparable(data){
+ if(!data||data.coverage?.sheetMode!=="npc"||data.coverage?.selection||!data.sections||!data.repeated||!Array.isArray(data.coverage.npcNativeRows))throw Error("snapshot_incomplete");
+ const groups=data.coverage.npcNativeRows;
+ const required=["npctrait","npcaction","npcbonusaction","npcreaction","npcaction-l","npcaction-m"];
+ if(required.some(s=>groups.filter(g=>g.section===s).length!==1))throw Error("native_rows_ambiguous");
+ const mapping={npctrait:"npcTraits",npcaction:"npcActions",npcbonusaction:"npcBonusActions",npcreaction:"npcReactions","npcaction-l":"npcLegendaryActions","npcaction-m":"npcMythicActions"};
+ const native=groups.map(g=>{
+  if(!required.includes(g.section)||g.truncated||!Array.isArray(g.rows)||g.count!==g.rows.length||!g.rows.every(r=>validId(r.rowId))||new Set(g.rows.map(r=>r.rowId)).size!==g.rows.length)throw Error("native_rows_incomplete");
+  const observed=data.repeated[mapping[g.section]]?.rows;
+  if(!Array.isArray(observed)||JSON.stringify(observed.map(r=>r.rowId).sort())!==JSON.stringify(g.rows.map(r=>r.rowId).sort()))throw Error("native_export_mismatch");
+  return [g.section,g.rows.map(r=>r.rowId).sort()];
+ }).sort((a,b)=>a[0].localeCompare(b[0]));
+ const repeated=Object.fromEntries(Object.entries(data.repeated).map(([k,g])=>[k,{...g,rows:[...g.rows].sort((a,b)=>a.rowId.localeCompare(b.rowId))}]));
+ return JSON.stringify(canonical({sections:data.sections,repeated,native}));
+}
+function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),nonce=()=>crypto.randomUUID(),inventory=()=>scope.preview({chromeApi,enabled})}){
+ // No remote grants or persistence in 10B. Caller must serialize with writer.
+ let busy=false,blocked=false;
+ const run=async(grant,target)=>{
+  if(busy||blocked)return {state:"blocked",reason:busy?"navigator_busy":"recovery_required"};
+  busy=true;let phase="preflight",attempted=false;
+  const deadline=Math.min(grant?.expiresAt??0,clock()+60000);
+  const requireLive=async()=>{
+   if(clock()>=deadline||!await enabled()||!await grantCurrent(grant))throw Error("grant_revoked_or_expired");
+   const p=await inventory();const t=await chromeApi.tabs.get(grant.context.tabId);
+   if(!scope.permits(grant,p,target,{tabId:t.id,windowId:t.windowId,url:t.url},clock())||!t.active)throw Error("scope_changed");
+   return t;
+  };
+  const member=grant?.members?.find(m=>m.characterId===target?.characterId);
+  const check=async()=>{await requireLive();};
+  const call=async(mode,token)=>{
+   const t=await requireLive();
+   const raw=JSON.stringify({folderId:grant.folderId,characterId:target.characterId,characterName:member.characterName,nonce:token,deadline});
+   const r=await chromeApi.scripting.executeScript({target:{tabId:t.id,frameIds:[0]},func:controlJournal,args:[raw,mode]});
+   if(r.length!==1||r[0].frameId!==0||!r[0].result)throw Error("frame_unverified");
+   const v=r[0].result;
+   if(v.state==="blocked")throw Error(/^[a-z_]{1,60}$/.test(v.reason)?v.reason:"native_blocked");
+   return v.state;
+  };
+  const poll=async(fn,accept)=>{for(let n=0;n<24&&clock()<deadline;n++){const v=await fn();if(accept(v))return v;await sleep(250)}throw Error("navigation_timeout")};
+  const scan=async()=>{const t=await requireLive();return reader.scan(t.id)};
+  const correct=s=>identity.targetMatches(s.resolved,target)&&s.resolved.identity?.sheetMode==="npc"&&s.resolved.identity?.characterName===member.characterName;
+  const assertSheet=async token=>{if(await call("verify",token)!=="ready")throw Error("dialog_unverified");const s=await scan();if(!correct(s))throw Error("identity_mismatch");return s;};
+  const open=async token=>{
+   if(await call("idle",token)!=="ready")throw Error("dialog_already_open");
+   const first=await scan();if(first.resolved?.candidateCount!==0)throw Error("sheet_already_open");
+   phase="open";attempted=true;if(await call("open",token)!=="dispatched")throw Error("open_unconfirmed");
+   await poll(()=>call("claim",token),x=>x==="claimed");
+   phase="sheet";if(await call("sheet",token)!=="dispatched")throw Error("sheet_unconfirmed");
+   await poll(async()=>{const s=await scan();if(s.resolved?.candidateCount>1||(s.resolved?.identity&&!correct(s)))throw Error("identity_mismatch");return s},correct);
+   return assertSheet(token);
+  };
+  const read=async token=>{
+   phase="read";const t=await requireLive(),s=await assertSheet(token);
+   const result=await reader.read(t.id,s,async()=>{await check();await assertSheet(token);});
+   if(result?.identity?.campaignId!==target.campaignId||result.identity.characterId!==target.characterId||result.identity.characterName!==member.characterName)throw Error("read_identity_mismatch");
+   await assertSheet(token);return comparable(result);
+  };
+  const close=async token=>{
+   phase="close";await assertSheet(token);
+   if(await call("close",token)!=="dispatched")throw Error("close_unconfirmed");
+   await poll(()=>call("wait_closed",token),x=>x==="closed");
+   const s=await scan();if(s.resolved?.candidateCount!==0)throw Error("close_identity_mismatch");
+  };
+  try{
+   if(!member||!validId(grant?.grantId))throw Error("target_not_approved");
+   await check();let token=nonce();await open(token);const before=await read(token);await close(token);
+   phase="reopen";token=nonce();await open(token);const after=await read(token);
+   if(before!==after)throw Error("snapshot_changed");
+   await close(token);return {state:"verified",characterId:target.characterId,persistenceConfirmed:true,readOnly:true};
+  }catch(e){if(attempted)blocked=true;return {state:"blocked",phase,reason:/^[a-z_]{1,60}$/.test(e?.message||"")?e.message:"navigation_failed",recoveryRequired:attempted};}
+  finally{busy=false;}
+ };
+ return {roundTrip:run};
+}
+const api={controlJournal,createNavigator,comparable};
+if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniJournalNavigator=api;
+})(globalThis);
