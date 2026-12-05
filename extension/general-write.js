@@ -182,13 +182,13 @@ function control(identity,edit,mode,expected,deadline){
   if(matched.length!==1||options.some(o=>o.disabled||o.parentElement?.disabled))return fail("select_option_unavailable");
   optionIndex=matched[0].i;if(optionIndex>100)return fail("select_option_unavailable");
  }
- if(mode==="point"||mode==="diagnose"){
-  e.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
-  const rect=e.getBoundingClientRect();
-  // Try the visible interior of the actual control, never a neighboring field.
-  // Center first, then horizontally and vertically distributed points.
-  const left=Math.max(0,rect.left),right=Math.min(innerWidth,rect.right),top=Math.max(0,rect.top),bottom=Math.min(innerHeight,rect.bottom);
-  const hits=[],points=[];
+ if(mode==="point"||mode==="diagnose"||mode==="keyboard_focus"){
+  // The keyboard alternative is limited to visible, uniquely identified NPC
+  // text controls underneath a passive structural element of the same sheet.
+  // It never clicks the overlay and never mutates values through DOM APIs.
+  const keyboardEligible=actualMode==="npc"&&kind==="text";
+  const passive=h=>!!h&&["DIV","SPAN","SECTION"].includes(h.tagName)&&h.closest(".charsheet")===sheet&&!h.closest('button,a,label,[role="button"],[role="tab"],[role="dialog"],[aria-modal="true"],[inert]');
+  let hits=[],points=[],underlay=[],left=0,right=0,top=0,bottom=0,alignment="center";
   const describe=h=>{
    if(!h)return "none";
    const cls=c=>h.classList?.contains(c)||h.classList?.contains("sheet-"+c);
@@ -201,19 +201,41 @@ function control(identity,edit,mode,expected,deadline){
    if(h===e)return "target";
    return ["DIV","SPAN","LABEL","TD","SECTION","BODY","HTML"].includes(h.tagName)?h.tagName.toLowerCase():"other";
   };
-  if(right-left>1&&bottom-top>1){
-   for(const [fx,fy] of [[.5,.5],[.2,.5],[.8,.5],[.1,.5],[.9,.5],[.5,.25],[.5,.75],[.2,.25],[.8,.25],[.2,.75],[.8,.75]]){
-    const x=left+(right-left)*fx,y=top+(bottom-top)*fy;
-    const stack=document.elementsFromPoint(x,y);
-    if(stack[0]===e)points.push({x,y,width:innerWidth,height:innerHeight});
-    else hits.push(describe(stack[0]));
+  const sample=block=>{
+   alignment=block;hits=[];points=[];underlay=[];
+   e.scrollIntoView({block,inline:"nearest",behavior:"instant"});
+   const rect=e.getBoundingClientRect();
+   left=Math.max(0,rect.left);right=Math.min(innerWidth,rect.right);top=Math.max(0,rect.top);bottom=Math.min(innerHeight,rect.bottom);
+   if(right-left>1&&bottom-top>1){
+    for(const [fx,fy] of [[.5,.5],[.2,.5],[.8,.5],[.1,.5],[.9,.5],[.5,.25],[.5,.75],[.2,.25],[.8,.25],[.2,.75],[.8,.75]]){
+     const x=left+(right-left)*fx,y=top+(bottom-top)*fy;
+     const stack=document.elementsFromPoint(x,y);
+     const pt={x,y,width:innerWidth,height:innerHeight};
+     if(stack[0]===e)points.push(pt);
+     else {hits.push(describe(stack[0]));if(keyboardEligible&&stack.includes(e)&&passive(stack[0]))underlay.push(pt);}
+    }
    }
+  };
+  sample("center");
+  if(keyboardEligible&&!points.length){
+   for(const block of ["nearest","start","end"]){sample(block);if(points.length)break;}
+   // Restore the deterministic initial placement if no alignment exposes it.
+   if(!points.length)sample("center");
   }
+  if(!points.length&&keyboardEligible&&underlay.length>0&&underlay.length===hits.length){
+   const diagnostic={hits:[...new Set(hits)],sampleCount:hits.length,accessibleSamples:0,underlaySamples:underlay.length,route:"keyboard",alignment};
+   if(mode==="keyboard_focus"){
+    e.focus({preventScroll:true});
+    if(document.activeElement!==e||!document.hasFocus()||read()!==expected)return fail("keyboard_focus_unconfirmed");
+   }
+   return {status:"ready",kind,optionIndex,route:"keyboard",point:underlay[0],diagnostic};
+  }
+  if(mode==="keyboard_focus")return fail("keyboard_route_changed");
   if(!points.length){
    const reason=hits.includes("npc_options_flag")?"pointer_npc_options_flag":hits.includes("inventorysubflag")?"pointer_inventorysubflag":hits.includes("options_flag")?"pointer_options_flag":hits.includes("details_flag")?"pointer_details_flag":hits.includes("other_form_control")?"pointer_other_control":!hits.length?"pointer_outside_viewport":"pointer_overlay";
-   return {status:"blocked",reason,diagnostic:{hits:[...new Set(hits)],sampleCount:hits.length,visibleWidth:Math.max(0,right-left),visibleHeight:Math.max(0,bottom-top)}};
+   return {status:"blocked",reason,diagnostic:{hits:[...new Set(hits)],sampleCount:hits.length,underlaySamples:underlay.length,visibleWidth:Math.max(0,right-left),visibleHeight:Math.max(0,bottom-top),alignment}};
   }
-  return {status:"ready",kind,optionIndex,point:points[0],diagnostic:{hits:[...new Set(hits)],sampleCount:hits.length+points.length,accessibleSamples:points.length}};
+  return {status:"ready",kind,optionIndex,route:"pointer",point:points[0],diagnostic:{hits:[...new Set(hits)],sampleCount:hits.length+points.length,accessibleSamples:points.length,route:"pointer",alignment}};
  }
  if(mode==="blur"){
   if(document.activeElement===e)e.blur();
@@ -418,7 +440,7 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
     if(!p?.diagnostic)return;
     // Sanitized class categories only; no sheet values, DOM text or credentials.
     const d=p.diagnostic,allowed=new Set(["npc_options_flag","inventorysubflag","options_flag","details_flag","other_form_control","button","div","span","label","td","section","body","html","other","none"]);
-    lastDiagnostic={index,reason:p.reason??"accessible",hits:Array.isArray(d.hits)?d.hits.filter(h=>allowed.has(h)).slice(0,12):[],accessibleSamples:Number.isInteger(d.accessibleSamples)?d.accessibleSamples:0};
+    lastDiagnostic={index,reason:p.reason??"accessible",hits:Array.isArray(d.hits)?d.hits.filter(h=>allowed.has(h)).slice(0,12):[],accessibleSamples:Number.isInteger(d.accessibleSamples)?d.accessibleSamples:0,underlaySamples:Number.isInteger(d.underlaySamples)?d.underlaySamples:0,...(["pointer","keyboard"].includes(d.route)?{route:d.route}:{}),...(["center","nearest","start","end"].includes(d.alignment)?{alignment:d.alignment}:{})};
    };
    try{
     const c=await context(cmd.expiresAt);
@@ -483,13 +505,20 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
      const p=await locate(c,e,"point",e.before,cmd.expiresAt);remember(index,p);if(p?.status!=="ready")throw Error("field_"+(p?.reason||"pointer_failed"));
      const mapped=await pointer(c,p.point);
      const v=await locate(c,e,"point",e.before,cmd.expiresAt);
-     if(v?.status!=="ready"||!same(v.point,p.point)||v.kind!==p.kind)throw Error("field_pointer_moved");
+     if(v?.status!=="ready"||!same(v.point,p.point)||v.kind!==p.kind||v.route!==p.route)throw Error("field_pointer_moved");
      const mappedAgain=await pointer(c,v.point);if(!same(mapped,mappedAgain))throw Error("field_pointer_moved");
      await verify(c,cmd.expiresAt,g);
      // A checkbox/radio click changes data immediately; text/select click merely establishes native focus.
      if(v.kind==="checkbox"||v.kind==="radio"){phase="native_input";attempted=true;await click(mappedAgain);}
      else {
-      phase="field_click";await click(mappedAgain);
+      if(v.route==="keyboard"){
+       if(v.kind!=="text"||c.i.sheetMode!=="npc")throw Error("field_keyboard_route_changed");
+       phase="field_focus";
+       const k=await locate(c,e,"keyboard_focus",e.before,cmd.expiresAt);
+       remember(index,k);
+       if(k?.status!=="ready"||k.route!=="keyboard"||!same(k.point,v.point))throw Error("field_"+(k?.reason||"keyboard_route_changed"));
+       const mappedFocused=await pointer(c,k.point);if(!same(mappedAgain,mappedFocused))throw Error("field_pointer_moved");
+      }else {phase="field_click";await click(mappedAgain);}
       phase="field_focus";await verify(c,cmd.expiresAt,g);
       const f=await locate(c,e,"focused",e.before,cmd.expiresAt);if(f?.status!=="ready")throw Error("field_"+(f?.reason||"focus_changed"));
       phase="native_input";
@@ -530,7 +559,7 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
     }
     return {...base,status:"ok",data:{stage:"native_input_observed",persistenceConfirmed:false,results},error:null};
    }catch(e){
-    const known=new Set(["access","editor_not_unique","editor_not_active","identity","context_changed","command_expired","read_disabled","roll20_permission_missing","debugger_permission_missing","write_session_revoked","window_not_focused","field_focus_lost","field_active_element_mismatch","field_document_not_focused","field_control_pointer_obstructed","field_pointer_inventorysubflag","field_pointer_options_flag","field_pointer_details_flag","field_pointer_other_control","field_pointer_outside_viewport","field_pointer_overlay","field_owner_page_ambiguous","field_pointer_moved","field_pointer_failed","pointer_invalid","sheet_iframe_not_unique","sheet_iframe_identity_mismatch","sheet_iframe_size_mismatch","sheet_iframe_geometry","sheet_iframe_obstructed","pointer_frame_unavailable","field_current_value_mismatch","field_control_not_unique_or_visible","field_control_unavailable","field_focus_failed","field_focus_changed","field_not_found","field_control_hidden_or_readonly","field_control_readonly","field_owner_page_hidden","field_section_simple_mode","field_presentation_open_but_hidden","field_presentation_flag_closed","field_presentation_flag_not_found","field_presentation_control_ambiguous","field_control_ambiguous","field_npc_open_edit_panel","field_npc_presentation_toggle_hidden","field_npc_row_section_not_allowed","field_pointer_npc_options_flag","field_scope_invalid","field_sheet_mode_changed","field_npc_mode_required","field_npc_field_not_allowed","native_value_not_confirmed","row_change_not_observed","row_inspection_failed","unexpected_row_delta"]);
+    const known=new Set(["access","editor_not_unique","editor_not_active","identity","context_changed","command_expired","read_disabled","roll20_permission_missing","debugger_permission_missing","write_session_revoked","window_not_focused","field_focus_lost","field_active_element_mismatch","field_document_not_focused","field_control_pointer_obstructed","field_pointer_inventorysubflag","field_pointer_options_flag","field_pointer_details_flag","field_pointer_other_control","field_pointer_outside_viewport","field_pointer_overlay","field_owner_page_ambiguous","field_pointer_moved","field_pointer_failed","pointer_invalid","sheet_iframe_not_unique","sheet_iframe_identity_mismatch","sheet_iframe_size_mismatch","sheet_iframe_geometry","sheet_iframe_obstructed","pointer_frame_unavailable","field_current_value_mismatch","field_control_not_unique_or_visible","field_control_unavailable","field_focus_failed","field_focus_changed","field_keyboard_focus_unconfirmed","field_keyboard_route_changed","field_not_found","field_control_hidden_or_readonly","field_control_readonly","field_owner_page_hidden","field_section_simple_mode","field_presentation_open_but_hidden","field_presentation_flag_closed","field_presentation_flag_not_found","field_presentation_control_ambiguous","field_control_ambiguous","field_npc_open_edit_panel","field_npc_presentation_toggle_hidden","field_npc_row_section_not_allowed","field_pointer_npc_options_flag","field_scope_invalid","field_sheet_mode_changed","field_npc_mode_required","field_npc_field_not_allowed","native_value_not_confirmed","row_change_not_observed","row_inspection_failed","unexpected_row_delta"]);
     const reason=known.has(e?.message)||/^field_npc_(?:scalar|row)_field_not_allowed:[a-z][a-z0-9_]{0,127}$/.test(e?.message||"")?e.message:phase==="debugger_attach"?"debugger_attach_failed":"operation_failed";
     return reject((attempted?"write_uncertain_read_before_retry":"precondition")+":"+phase+":"+reason);
    }

@@ -60,8 +60,10 @@ function fixture({obstruction="center",hidden=false,section="inventory",field="i
  const otherControl=node("div","repcontrol",duplicateControls?{"data-groupname":"repeating_"+section}:{},pg);const otherAdd=node("button","repcontrol_add",{},otherControl);
  const unrelated=node("input","sheet-"+flagName,{name:"attr_"+flagName,type:"checkbox"},wrong);
  const adjacent=node("input","",{name:"attr_"+field},wrong);adjacent.value="99";
+ let alignment="center";if(mainField)mainField.scrollIntoView=o=>{alignment=o.block};
+ const passiveOverlay=node("div","sheet-structural-overlay",{},root),foreignOverlay=node("div","external-overlay"),modalOverlay=node("div","modal",{"role":"dialog"},root);
  const doc={querySelectorAll:s=>[...(root.matches(s)?[root]:[]),...root.querySelectorAll(s)],activeElement:null,hasFocus:()=>true,
-  elementsFromPoint:(x,y)=>obstruction==="main"?[mainField]:obstruction==="row"?[add]:obstruction==="remove"?[del]:obstruction==="wrongrow"?[otherAdd]:obstruction==="full"?[flag,e]:obstruction==="other"?[adjacent,e]:obstruction==="center"&&x>=115?[flag,e]:[e],
+  elementsFromPoint:(x,y)=>obstruction==="main-scroll"?(alignment==="start"?[mainField]:[passiveOverlay,mainField]):obstruction==="main-overlay"?[passiveOverlay,mainField]:obstruction==="main-foreign"?[foreignOverlay,mainField]:obstruction==="main-modal"?[modalOverlay,mainField]:obstruction==="main-clipped"?[passiveOverlay]:obstruction==="main"?[mainField]:obstruction==="row"?[add]:obstruction==="remove"?[del]:obstruction==="wrongrow"?[otherAdd]:obstruction==="full"?[flag,e]:obstruction==="other"?[adjacent,e]:obstruction==="center"&&x>=115?[flag,e]:[e],
   elementFromPoint:(x,y)=>doc.elementsFromPoint(x,y)[0]};
  const scope={document:doc,window:{name:"fixture-frame",focus(){}},getComputedStyle:()=>({visibility:"visible",display:"block"}),innerWidth:500,innerHeight:400,Date,Array,Set,Number,Math};
  const run=vm.runInNewContext("("+control.toString()+")",scope),runRow=vm.runInNewContext("("+controlRow.toString()+")",scope);
@@ -194,3 +196,7 @@ test("09E3D native NPC row gear opens exact row, not main or adjacent gear",()=>
   assert.equal(f.mainFlag.checked,false);assert.equal(f.unrelated.checked,false);assert.equal(f.probe("point").status,"ready");
  }
 });
+
+test("10F9 NPC text can reach an exact pointer after alternate scroll placement",()=>{const f=fixture({npc:true,npcMain:true,obstruction:"main-scroll"}),e={section:null,rowId:null,field:"npc_senses",after:"Percepção passiva 11"};assert.equal(f.fieldProbe("prepare",e).status,"ready");const r=f.fieldProbe("point",e);assert.equal(r.route,"pointer");assert.equal(r.diagnostic.alignment,"start");assert.equal(f.mainField.value,"");});
+test("10F9 NPC text keyboard route requires exact visible target behind passive same-sheet overlay",()=>{const f=fixture({npc:true,npcMain:true,obstruction:"main-overlay"}),e={section:null,rowId:null,field:"npc_senses",after:"Percepção passiva 11"};assert.equal(f.fieldProbe("prepare",e).status,"ready");const r=f.fieldProbe("point",e);assert.equal(r.route,"keyboard");assert.equal(r.diagnostic.underlaySamples,11);assert.equal(f.fieldProbe("keyboard_focus",e).status,"ready");assert.equal(f.fieldProbe("focused",e).status,"ready");assert.equal(f.mainField.value,"");assert.equal(f.mainField.clicks,undefined);});
+test("10F9 foreign, modal or clipped overlays never authorize keyboard input",()=>{for(const obstruction of ["main-foreign","main-modal","main-clipped"]){const f=fixture({npc:true,npcMain:true,obstruction}),e={section:null,rowId:null,field:"npc_senses",after:"Percepção passiva 11"};assert.equal(f.fieldProbe("prepare",e).status,"ready");assert.equal(f.fieldProbe("point",e).reason,"pointer_overlay");assert.equal(f.fieldProbe("keyboard_focus",e).reason,"keyboard_route_changed");assert.equal(f.fieldProbe("focused",e).reason,"active_element_mismatch");}});

@@ -5,9 +5,9 @@ const edits=[{section:null,rowId:null,field:"charisma",before:"17",after:"18"},{
 const base={version:"r20-bridge-1",requestId:"12345678-abcd-1234-abcd-123456789abc",target,issuedAt:now,expiresAt:now+120000};
 const cmd={...base,type:"edit_sheet_fields",edits};
 const create={action:"create",section:"spell-cantrip",rowId:null,anchorField:null,anchorValue:null},remove={action:"remove",section:"spell-cantrip",rowId:"fixture-new",anchorField:"spellname",anchorValue:"Fixture"};
-function setup(){
+function setup({keyboard=false,focusFail=false}={}){
  const state={},tab={id:1,windowId:2,url:"https://app.roll20.net/editor/",active:true};
- let focused=null,focusRow=null,rows=[],enabled=true,attached=false,inputs=0,windowFocused=true,activations=0,failActivation=false;
+ let focused=null,focusRow=null,rows=[],enabled=true,attached=false,inputs=0,windowFocused=true,activations=0,failActivation=false,mouseClicks=0;const sheetIdentity=keyboard?{...i,sheetMode:"npc"}:i;
  const values=new Map(edits.map(e=>[e.field,e.before]));
  const chromeApi={
   storage:{session:{async get(k){return {[k]:state[k]}},async set(v){Object.assign(state,v)},async remove(k){delete state[k]}}},
@@ -22,20 +22,24 @@ function setup(){
     if(mode==="point")focusRow=e;
     result={status:"ready",ids:[...rows],point:{x:50,y:50,width:500,height:500}};
    }else{
-    if(mode==="point"){focused=e.field;focusRow=null;}
-    result=values.get(e.field)===expected?{status:"ready",kind:"text",optionIndex:null,point:{x:50,y:50,width:500,height:500}}:{status:"blocked",reason:"current_value_mismatch"};
+    if(mode==="point"&&!keyboard){focused=e.field;focusRow=null;}
+    if(mode==="keyboard_focus"&&!focusFail){focused=e.field;focusRow=null;}
+    result=values.get(e.field)===expected?{status:"ready",kind:"text",optionIndex:null,point:{x:50,y:50,width:500,height:500},...(keyboard?{route:"keyboard"}:{})}:{status:"blocked",reason:"current_value_mismatch"};
+    if(keyboard&&mode==="keyboard_focus"&&focusFail)result={status:"blocked",reason:"keyboard_focus_unconfirmed"};
+    if(keyboard&&mode==="focused"&&focused!==e.field)result={status:"blocked",reason:"active_element_mismatch"};
    }
    return [{frameId:7,result}];
   }},
   debugger:{async attach(d){assert.equal(d.tabId,1);attached=true},async sendCommand(d,method,p){
     assert.equal(d.tabId,1);assert.ok(attached);
+    if(method==="Input.dispatchMouseEvent"&&p.type==="mouseReleased")mouseClicks++;
     if(method==="Input.insertText"){inputs++;values.set(focused,p.text)}
     if(method==="Input.dispatchMouseEvent"&&p.type==="mouseReleased"&&focusRow){inputs++;rows=focusRow.action==="create"?[...rows,"fixture-new"]:rows.filter(x=>x!==focusRow.rowId);}
    },async detach(){attached=false}}
  };
- const reader={scan:async()=>({resolved:{identity:i}})};
+ const reader={scan:async()=>({resolved:{identity:sheetIdentity}})};
  const writer=createWriter({chromeApi,reader,identity:{targetMatches:(r,t)=>r.identity.campaignId===t.campaignId&&r.identity.characterId===t.characterId},enabled:async()=>enabled,clock:()=>now});
- return {writer,values,inputs:()=>inputs,attached:()=>attached,deny:()=>enabled=false,blur:()=>{tab.active=false;windowFocused=false},activations:()=>activations,failActivation:()=>{failActivation=true;windowFocused=false}};
+ return {writer,values,mouseClicks:()=>mouseClicks,inputs:()=>inputs,attached:()=>attached,deny:()=>enabled=false,blur:()=>{tab.active=false;windowFocused=false},activations:()=>activations,failActivation:()=>{failActivation=true;windowFocused=false}};
 }
 test("same typed contract covers inventory, spells, attributes and other sections",async()=>{
  const server=await import("../site/edit-contract.mjs");
@@ -79,3 +83,6 @@ test("preflight reports indexed exact field mismatch",async()=>{
  const s=setup();await s.writer.arm();s.values.set("spellrange","different");
  const result=await s.writer.execute(cmd);assert.equal(result.error,"preflight[1]:current_value_mismatch");assert.equal(s.inputs(),0);
 });
+
+test("10F9 verified keyboard focus uses native input without any mouse click",async()=>{const s=setup({keyboard:true});await s.writer.arm();const r=await s.writer.execute({...cmd,edits:[edits[0]]});assert.equal(r.status,"ok");assert.equal(s.inputs(),1);assert.equal(s.mouseClicks(),0);assert.equal(s.values.get("charisma"),"18");});
+test("10F9 failed keyboard focus blocks data input",async()=>{const s=setup({keyboard:true,focusFail:true});await s.writer.arm();const r=await s.writer.execute({...cmd,edits:[edits[0]]});assert.equal(r.error,"precondition:field_focus:field_keyboard_focus_unconfirmed");assert.equal(s.inputs(),0);assert.equal(s.mouseClicks(),0);});
