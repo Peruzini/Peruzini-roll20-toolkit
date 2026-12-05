@@ -18,14 +18,25 @@ function controlJournal(raw,mode){
   const ids=[d,...markers].flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);
   return ids.length>0&&ids.every(x=>x===a.characterId);
  }
- function click(e){
+ function click(e,{center=false}={}){
   if(!visible(e)||e.disabled||e.getAttribute("aria-disabled")==="true"||e.closest("[inert]"))return false;
-  // Scroll and hit-test the exact element, never its neighbor or an overlay.
-  e.scrollIntoView({block:"nearest",inline:"nearest"});
-  const r=e.getBoundingClientRect(),left=Math.max(0,r.left),top=Math.max(0,r.top),right=Math.min(innerWidth,r.right),bottom=Math.min(innerHeight,r.bottom);
-  if(right<=left||bottom<=top)return false;
-  const hit=document.elementFromPoint((left+right)/2,(top+bottom)/2);
-  if(hit!==e&&!e.contains(hit))return false;
+  // Center journal entries in the actual scroll container, then sample each
+  // rendered client rect. Never dispatch to a neighboring row or overlay.
+  e.scrollIntoView({block:center?"center":"nearest",inline:"nearest",behavior:"instant"});
+  const rects=Array.from(e.getClientRects()).slice(0,12);
+  let samples=0,matched=0;
+  const hits={target:0,ancestor:0,other:0,none:0};
+  for(const r of rects){
+   const left=Math.max(0,r.left),top=Math.max(0,r.top),right=Math.min(innerWidth,r.right),bottom=Math.min(innerHeight,r.bottom);
+   if(!(right>left&&bottom>top))continue;
+   for(const [x,y] of [[.5,.5],[.2,.5],[.8,.5],[.5,.2],[.5,.8],[.2,.2],[.8,.8]]){
+    const hit=document.elementFromPoint(left+(right-left)*x,top+(bottom-top)*y);samples++;
+    if(hit===e||e.contains(hit)){hits.target++;matched++;break}
+    if(!hit)hits.none++;else if(hit.contains(e))hits.ancestor++;else hits.other++;
+   }
+   if(matched)break;
+  }
+  if(!matched)return {blocked:true,diagnostic:{rects:rects.length,samples,hits}};
   e.click();return true;
  }
  if(mode==="idle")return dialogs.length?fail("dialog_already_open"):{state:"ready"};
@@ -40,7 +51,8 @@ function controlJournal(raw,mode){
   if(names.length!==1)return fail("item_control_not_unique_or_hidden");
   // Record pending ownership before dispatch. Never issue a second open on timeout.
   globalThis[key]={nonce:a.nonce,characterId:a.characterId,dialog:null};
-  if(!click(names[0])){delete globalThis[key];return fail("item_obstructed")}
+  const clicked=click(names[0],{center:true});
+  if(clicked!==true){delete globalThis[key];return {...fail("item_obstructed"),...(clicked?.diagnostic?{diagnostic:clicked.diagnostic}:{})}}
   return {state:"dispatched"};
  }
  if(!owned||owned.nonce!==a.nonce||owned.characterId!==a.characterId)return fail("ownership");
@@ -76,14 +88,14 @@ function controlJournal(raw,mode){
   if(tabs.length===0)return {state:"waiting"};
   if(tabs.length!==1)return fail("sheet_tab_ambiguous");
   if(tabs[0].getAttribute("aria-selected")==="true"||tabs[0].parentElement?.getAttribute("aria-selected")==="true")return {state:"active"};
-  if(!click(tabs[0]))return fail("sheet_tab_obstructed");
+  if(click(tabs[0])!==true)return fail("sheet_tab_obstructed");
   return {state:"dispatched"};
  }
  if(mode==="close"){
   const buttons=all(d,".ui-dialog-titlebar-close").filter(e=>e.closest(".ui-dialog")===d&&visible(e)&&["A","BUTTON"].includes(e.tagName));
   if(buttons.length!==1)return fail("close_not_unique");
   owned.closing=true;
-  if(!click(buttons[0])){owned.closing=false;return fail("close_obstructed")}
+  if(click(buttons[0])!==true){owned.closing=false;return fail("close_obstructed")}
   return {state:"dispatched"};
  }
  return fail("mode");
@@ -109,10 +121,10 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
  let busy=false,blocked=false;
  const run=async(grant,target,operation=null,commandDeadline=Infinity)=>{
   if(busy||blocked)return {state:"blocked",reason:busy?"navigator_busy":"recovery_required"};
-  busy=true;let phase="preflight",cycle="first",step="start",attempted=false,result=null;const started=clock(),trace=[];
+  busy=true;let phase="preflight",cycle="first",step="start",attempted=false,result=null,hitTest=null;const started=clock(),trace=[];
   const mark=(next,state="enter")=>{step=next;trace.push({cycle,phase,step,state,ms:Math.max(0,Math.min(120000,clock()-started))});if(trace.length>40)trace.shift();};
   const classify=e=>{const m=String(e?.message??"");if(/^[a-z_]{1,60}$/.test(m))return m;const known=[[/frame (?:was |has been )?removed|no frame with id|frame not found/i,"frame_removed"],[/cannot access contents|missing host permission|cannot access a chrome/i,"host_access_denied"],[/extension context invalidated/i,"extension_context_invalidated"],[/Identidade não confirmada/i,"reader_identity_missing"],[/Alvo mudou durante a leitura/i,"reader_identity_changed_during"],[/Alvo mudou após leitura/i,"reader_identity_changed_after"],[/Campos indisponíveis/i,"reader_fields_unavailable"],[/Modo de ficha mudou/i,"reader_mode_changed"],[/Cannot read properties of undefined|Cannot read properties of null/i,"missing_property"],[/is not a function/i,"not_a_function"],[/not iterable/i,"not_iterable"],[/is not defined/i,"reference_missing"]];for(const [pattern,code] of known)if(pattern.test(m))return code;return ["TypeError","ReferenceError","RangeError","SyntaxError","DOMException"].includes(e?.name)?e.name.toLowerCase():"unexpected_exception";};
-  const detail=(reason)=>({cycle,phase,step,reason,trace:trace.slice(-24)});
+  const detail=(reason)=>({cycle,phase,step,reason,trace:trace.slice(-24),...(hitTest?{hitTest}:{})});
   const deadline=Math.min(grant?.expiresAt??0,commandDeadline,clock()+(operation?110000:60000));
   const requireLive=async()=>{
    if(clock()>=deadline||!await enabled()||!await grantCurrent(grant))throw Error("grant_revoked_or_expired");
@@ -128,7 +140,7 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
    const r=await chromeApi.scripting.executeScript({target:{tabId:t.id,frameIds:[0]},func:controlJournal,args:[raw,mode]});
    if(r.length!==1||r[0].frameId!==0||!r[0].result)throw Error("frame_unverified");
    const v=r[0].result;
-   if(v.state==="blocked")throw Error(/^[a-z_]{1,60}$/.test(v.reason)?v.reason:"native_blocked");
+   if(v.state==="blocked"){if(v.reason==="item_obstructed"&&v.diagnostic){const d=v.diagnostic,counts=[d.rects,d.samples,d.hits?.target,d.hits?.ancestor,d.hits?.other,d.hits?.none];if(counts.every(x=>Number.isSafeInteger(x)&&x>=0&&x<=84))hitTest={rects:d.rects,samples:d.samples,hits:{target:d.hits.target,ancestor:d.hits.ancestor,other:d.hits.other,none:d.hits.none}}}throw Error(/^[a-z_]{1,60}$/.test(v.reason)?v.reason:"native_blocked");}
    mark("dom_"+mode,v.state);return v.state;
   };
   const poll=async(fn,accept)=>{for(let n=0;n<24&&clock()<deadline;n++){const v=await fn();if(accept(v))return v;await sleep(250)}throw Error("navigation_timeout")};
