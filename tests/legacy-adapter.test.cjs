@@ -2,7 +2,7 @@ const test=require("node:test"),assert=require("node:assert/strict"),vm=require(
 const {control,controlRow}=require("../extension/general-write.js");
 // Minimal deterministic DOM fixture: models the published Legacy sibling flags,
 // repeating rows and CSS hit-test results; not a replacement for real Chrome.
-function fixture({obstruction="center",hidden=false,section="inventory",field="itemweight",qualified=false,page="core",tab="core",normalizedFlag=false,adjacentControls=false,wrongControls=false,buttonTag="button",mirror=false,duplicateControls=false,npc=false,sectionHidden=false}={}){
+function fixture({obstruction="center",hidden=false,section="inventory",field="itemweight",qualified=false,page="core",tab="core",normalizedFlag=false,adjacentControls=false,wrongControls=false,buttonTag="button",mirror=false,duplicateControls=false,npc=false,sectionHidden=false,npcMain=false,npcFlagHidden=false,wrongNpcFlag=false}={}){
  const rect={left:100,right:140,top:100,bottom:120,width:40,height:20};
  function matches(node,selector){
   return selector.split(",").some(raw=>{
@@ -37,6 +37,12 @@ function fixture({obstruction="center",hidden=false,section="inventory",field="i
   const x=node("input","sheet-tab-button sheet-"+t,{name:"attr_tab",type:"radio"},root);x.value=t;x.checked=t===tab;
   x.click=()=>{for(const other of Object.values(tabs))other.checked=false;x.checked=true;x.clicks=(x.clicks||0)+1};tabs[t]=x;
  }
+ const npcRoot=npcMain?node("div","sheet-npc",{},root):root;
+ const mainFlag=npcMain?node("input",wrongNpcFlag?"sheet-other":"sheet-npc_options-flag",{name:"attr_npc_options-flag",type:"checkbox"},npcRoot):null;
+ if(mainFlag&&npcFlagHidden)mainFlag.hiddenWhen=()=>true;
+ const mainPanel=npcMain?node("div","sheet-npc_options",{},npcRoot):null;
+ if(mainPanel)mainPanel.hiddenWhen=()=>!mainFlag.checked;
+ const mainField=npcMain?node("input","",{name:"attr_npc_senses"},mainPanel):null;
  const pg=node("div","sheet-page sheet-"+page,{},root);pg.hiddenWhen=()=>!tabs[page].checked;
  const group=node("div","repcontainer",{"data-groupname":"repeating_"+section},pg);if(sectionHidden)group.hiddenWhen=()=>true;
  const row=node("div","repitem",{"data-reprowid":"fixture-row"},group),wrong=node("div","repitem",{"data-reprowid":"different-row"},group);
@@ -55,12 +61,12 @@ function fixture({obstruction="center",hidden=false,section="inventory",field="i
  const unrelated=node("input","sheet-"+flagName,{name:"attr_"+flagName,type:"checkbox"},wrong);
  const adjacent=node("input","",{name:"attr_"+field},wrong);adjacent.value="99";
  const doc={querySelectorAll:s=>[...(root.matches(s)?[root]:[]),...root.querySelectorAll(s)],activeElement:null,hasFocus:()=>true,
-  elementsFromPoint:(x,y)=>obstruction==="row"?[add]:obstruction==="remove"?[del]:obstruction==="wrongrow"?[otherAdd]:obstruction==="full"?[flag,e]:obstruction==="other"?[adjacent,e]:obstruction==="center"&&x>=115?[flag,e]:[e],
+  elementsFromPoint:(x,y)=>obstruction==="main"?[mainField]:obstruction==="row"?[add]:obstruction==="remove"?[del]:obstruction==="wrongrow"?[otherAdd]:obstruction==="full"?[flag,e]:obstruction==="other"?[adjacent,e]:obstruction==="center"&&x>=115?[flag,e]:[e],
   elementFromPoint:(x,y)=>doc.elementsFromPoint(x,y)[0]};
  const scope={document:doc,window:{name:"fixture-frame",focus(){}},getComputedStyle:()=>({visibility:"visible",display:"block"}),innerWidth:500,innerHeight:400,Date,Array,Set,Number,Math};
  const run=vm.runInNewContext("("+control.toString()+")",scope),runRow=vm.runInNewContext("("+controlRow.toString()+")",scope);
  const edit={section,rowId:"fixture-row",field,before:"",after:"5"},identity={frameName:"fixture-frame",characterName:"Fixture",...(npc?{sheetMode:"npc"}:{})};
- return {probe:(mode,expected="")=>run(identity,edit,mode,expected,Date.now()+10000),rowProbe:(mode,action={action:"create",section,rowId:null,anchorField:null,anchorValue:null},id=identity)=>runRow(id,action,mode,Date.now()+10000),fieldProbe:(mode,patch={},expected="")=>run(identity,{...edit,...patch},mode,expected,Date.now()+10000),flag,unrelated,tabs,e,adjacent,add,otherAdd,del,marker};
+ return {probe:(mode,expected="")=>run(identity,edit,mode,expected,Date.now()+10000),rowProbe:(mode,action={action:"create",section,rowId:null,anchorField:null,anchorValue:null},id=identity)=>runRow(id,action,mode,Date.now()+10000),fieldProbe:(mode,patch={},expected="")=>run(identity,{...edit,...patch},mode,expected,Date.now()+10000),flag,unrelated,tabs,e,adjacent,add,otherAdd,del,marker,mainFlag,mainField};
 }
 test("center overlay is bypassed by verified interior point, never neighboring control",()=>{
  const f=fixture();const result=f.probe("point");
@@ -129,8 +135,8 @@ test("09D NPC row fields use exact section and row for qualified and unqualified
   assert.equal(f.fieldProbe("focus").status,"ready");assert.equal(f.fieldProbe("focused").status,"ready");
   assert.equal(f.fieldProbe("point",{rowId:"different-row"},"99").reason,"pointer_other_control");
   assert.equal(f.fieldProbe("point",{rowId:"missing-row"}).reason,"field_not_found");
-  assert.equal(f.fieldProbe("point",{section:"attack"}).reason,"npc_field_not_allowed");
-  assert.equal(f.fieldProbe("point",{field:"rollbase"}).reason,"npc_field_not_allowed");
+  assert.equal(f.fieldProbe("point",{section:"attack"}).reason,"npc_row_section_not_allowed");
+  assert.equal(f.fieldProbe("point",{field:"rollbase"}).reason,"npc_row_field_not_allowed:rollbase");
   assert.equal(f.adjacent.value,"99");
  }
 });
@@ -142,7 +148,7 @@ test("09D NPC native row controls fail closed for wrong group, hidden controls, 
  assert.equal(f.rowProbe("point",{action:"create",section:"attack",rowId:null,anchorField:null,anchorValue:null}).reason,"sheet_mode_section_mismatch");
  f.marker.value="0";assert.equal(f.rowProbe("point").reason,"sheet_mode_changed");
  const hidden=fixture({...opts,hidden:true,obstruction:"none"});
- assert.equal(hidden.probe("prepare").reason,"npc_open_edit_panel");assert.equal(hidden.flag.checked,false);
+ assert.equal(hidden.probe("prepare").status,"ready");assert.equal(hidden.flag.checked,true);assert.equal(hidden.unrelated.checked,false);
 });
 test("09D NPC removal locator demands exact row and anchor, never deletes by itself",()=>{
  const f=fixture({npc:true,section:"npcaction",field:"name",obstruction:"remove",qualified:true});
@@ -150,4 +156,22 @@ test("09D NPC removal locator demands exact row and anchor, never deletes by its
  assert.equal(f.rowProbe("prepare",action).status,"ready");assert.equal(f.rowProbe("point",action).status,"ready");
  assert.equal(f.rowProbe("point",{...action,anchorValue:"Other"}).reason,"anchor_mismatch");
  assert.equal(f.rowProbe("point",{...action,rowId:"absent"}).reason,"row_absent");assert.equal(f.del.clicks,undefined);
+});
+
+test("09E3A NPC main gear opens only structurally associated panel for permitted scalar",()=>{
+ const f=fixture({npc:true,npcMain:true,section:"npcaction",obstruction:"main"});
+ const patch={section:null,rowId:null,field:"npc_senses",before:"",after:"Percepção passiva 11"};
+ assert.equal(f.fieldProbe("probe",patch).reason,"npc_open_edit_panel");
+ assert.equal(f.fieldProbe("prepare",patch).status,"ready");assert.equal(f.mainFlag.checked,true);
+ assert.equal(f.fieldProbe("point",patch).status,"ready");assert.equal(f.flag.checked,false);assert.equal(f.unrelated.checked,false);
+ assert.equal(f.fieldProbe("prepare",patch).status,"ready");assert.equal(f.mainFlag.clicks,1);
+});
+test("09E3A rejects hidden or unrelated gear and distinguishes scalar rejection from row rejection",()=>{
+ const patch={section:null,rowId:null,field:"npc_senses",after:"Percepção passiva 11"};
+ const f=fixture({npc:true,npcMain:true,npcFlagHidden:true,section:"npcaction",obstruction:"main"});
+ assert.equal(f.fieldProbe("prepare",patch).reason,"npc_presentation_toggle_hidden");assert.equal(f.mainFlag.checked,false);
+ const g=fixture({npc:true,npcMain:true,wrongNpcFlag:true,section:"npcaction",obstruction:"main"});
+ assert.equal(g.fieldProbe("prepare",patch).reason,"npc_open_edit_panel");assert.equal(g.mainFlag.checked,false);
+ assert.equal(g.fieldProbe("prepare",{...patch,field:"npc_unsupported"}).reason,"npc_scalar_field_not_allowed:npc_unsupported");
+ assert.equal(g.fieldProbe("prepare",{...patch,rowId:"bad"}).reason,"field_scope_invalid");
 });

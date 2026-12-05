@@ -44,8 +44,8 @@ test("09C blocks missing, hidden, duplicate, readonly, stale and obstructed NPC 
 });
 test("09C rejects PC/NPC cross-mode, identity drift, expired commands and computed input",()=>{
  const f=fixture();const e=edit("npc_ac","11","12");
- assert.equal(f.locate(edit("ac","11","12")).reason,"npc_field_not_allowed");
- assert.equal(f.locate(edit("strength_mod","0","2")).reason,"npc_field_not_allowed");
+ assert.equal(f.locate(edit("ac","11","12")).reason,"npc_scalar_field_not_allowed:ac");
+ assert.equal(f.locate(edit("strength_mod","0","2")).reason,"npc_scalar_field_not_allowed:strength_mod");
  assert.equal(f.locate(e,"point",e.before,{...identity,characterName:"Other"}).reason,"sheet_not_unique");
  assert.equal(f.locate(e,"point",e.before,identity,Date.now()-1).reason,"context");
  f.marker.value="0";assert.equal(f.locate(e).reason,"sheet_mode_changed");

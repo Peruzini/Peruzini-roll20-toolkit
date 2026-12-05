@@ -89,6 +89,10 @@
       const linked = c.characterIds.length===0 && !!expected.frameName && frameName===expected.frameName;
       if((direct||linked) && c.characterNames.length===1 && c.characterNames[0]===expected.characterName && (!expected.sheetMode||c.sheetMode===expected.sheetMode)) {
         const root=candidateRoots[0];
+        if(c.sheetMode==="npc"){
+          const flags=Array.from(root.querySelectorAll('input[type="checkbox"][name="attr_npc_options-flag"]')).filter(e=>ownerOf(e)===root);
+          c.npcPresentation=flags.slice(0,8).map(e=>({checked:e.checked,visible:visible(e),classMatched:e.classList.contains("npc_options-flag")||e.classList.contains("sheet-npc_options-flag"),panelSiblings:Array.from(e.parentElement?.children??[]).slice(Array.from(e.parentElement?.children??[]).indexOf(e)+1).filter(p=>p.classList.contains("npc_options")||p.classList.contains("sheet-npc_options")).length}));
+        }
         c.fields=Array.from(root.querySelectorAll("input[name],select[name],textarea[name]")).flatMap(el=>{
           const owner=el.closest(".charsheet")||el.closest("[data-characterid], [data-character-id]")||el.closest("form");
           if(owner!==root || /^(password|file|button|submit|reset|image)$/i.test(el.type))return [];

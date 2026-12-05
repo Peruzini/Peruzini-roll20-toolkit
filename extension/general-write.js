@@ -41,7 +41,9 @@ function control(identity,edit,mode,expected,deadline){
  const eligible=e=>!e.disabled&&!e.readOnly&&!e.multiple&&!e.closest("[inert]")&&(e.tagName==="TEXTAREA"||e.tagName==="SELECT"||["text","number","checkbox","radio","search","tel","email","url"].includes(e.type));
  const roots=[...document.querySelectorAll(".charsheet")].filter(r=>visible(r)&&[...r.querySelectorAll('[name="attr_character_name"]')].some(e=>e.closest(".charsheet")===r&&e.value===identity.characterName));
  if(roots.length!==1)return fail("sheet_not_unique");
- const sheet=roots[0],base="attr_"+edit.field.toLowerCase();
+ const sheet=roots[0],fieldName=edit.field.toLowerCase(),base="attr_"+fieldName;
+ const scalar=edit.section===null&&edit.rowId===null;
+ if(!scalar&&!(typeof edit.section==="string"&&typeof edit.rowId==="string"))return fail("field_scope_invalid");
  function sheetMode(controls){
  const markers=Array.from(controls).filter(e=>e.name==="attr_npc"&&!(e.type==="radio"&&!e.checked));
  if(!markers.length)return "legacy";
@@ -56,7 +58,9 @@ function control(identity,edit,mode,expected,deadline){
 
  const npcFields=["npc_type","npc_challenge","npc_xp","npc_languages","npc_senses","npc_vulnerabilities","npc_resistances","npc_immunities","npc_condition_immunities","npc_ac","npc_actype","actype","npc_speed","hp","hp_max","npc_hpformula","npc_legendary_actions","strength","dexterity","constitution","intelligence","wisdom","charisma","strength_base","dexterity_base","constitution_base","intelligence_base","wisdom_base","charisma_base","npc_acrobatics_base","npc_acrobatics","npc_animal_handling_base","npc_animal_handling","npc_arcana_base","npc_arcana","npc_athletics_base","npc_athletics","npc_deception_base","npc_deception","npc_history_base","npc_history","npc_insight_base","npc_insight","npc_intimidation_base","npc_intimidation","npc_investigation_base","npc_investigation","npc_medicine_base","npc_medicine","npc_nature_base","npc_nature","npc_perception_base","npc_perception","npc_performance_base","npc_performance","npc_persuasion_base","npc_persuasion","npc_religion_base","npc_religion","npc_sleight_of_hand_base","npc_sleight_of_hand","npc_stealth_base","npc_stealth","npc_survival_base","npc_survival","npc_str_save_base","npc_str_save","npc_dex_save_base","npc_dex_save","npc_con_save_base","npc_con_save","npc_int_save_base","npc_int_save","npc_wis_save_base","npc_wis_save","npc_cha_save_base","npc_cha_save"],npcRowFields=["name","description","attack_flag","attack_type","attack_range","attack_tohit","attack_target","attack_damage","attack_damagetype","attack_damage2","attack_damagetype2"];
  if(actualMode==="npc"){
-  if(edit.section===null?!npcFields.includes(edit.field):!npcGroups.includes(edit.section)||!npcRowFields.includes(edit.field))return fail("npc_field_not_allowed");
+  if(scalar&&!npcFields.includes(fieldName))return fail("npc_scalar_field_not_allowed:"+fieldName);
+  if(!scalar&&!npcGroups.includes(edit.section))return fail("npc_row_section_not_allowed");
+  if(!scalar&&!npcRowFields.includes(fieldName))return fail("npc_row_field_not_allowed:"+fieldName);
  }else if((edit.section!==null&&npcGroups.includes(edit.section))||(edit.section===null&&/^(?:npc|actype)/i.test(edit.field)))return fail("npc_mode_required");
  function belongs(e){
   const name=e.name.toLowerCase();
@@ -91,7 +95,8 @@ function control(identity,edit,mode,expected,deadline){
      const names=[n,n.replace(/-/g,"_")];
      return names.some(name=>t.name==="attr_"+name||edit.section!==null&&t.name==="attr_repeating_"+edit.section+"_"+edit.rowId+"_"+name);
     };
-    if((cls("inventorysubflag")&&isFlag("inventorysubflag")&&panel("subitem"))||
+    const npcMain=actualMode==="npc"&&scalar&&cls("npc_options-flag")&&t.name==="attr_npc_options-flag"&&panel("npc_options")&&!t.closest("[data-reprowid],[data-rep-row-id],.repitem");
+    if(npcMain||(cls("inventorysubflag")&&isFlag("inventorysubflag")&&panel("subitem"))||
        (cls("options-flag")&&isFlag("options-flag")&&panel("options"))||
        (cls("details-flag")&&isFlag("details-flag")&&(panel("details")||panel("wrapper")))){
       if(edit.rowId!==null){
@@ -104,13 +109,13 @@ function control(identity,edit,mode,expected,deadline){
   }
   return [...new Set(out)].reverse();
  }
- if(actualMode!=="npc"&&mode==="prepare"&&all.length&&!all.some(e=>visible(e)&&eligible(e))){
+ if(mode==="prepare"&&all.length&&!all.some(e=>visible(e)&&eligible(e))){
   const candidates=all.filter(eligible);
   const pages=[...new Set(candidates.map(pageOf).filter(Boolean))];
-  if(pages.length===1){
+  if(actualMode!=="npc"&&pages.length===1){
    const k=pageKey(pages[0]),tabs=tabControls().filter(t=>t.value===k);
    if(tabs.length===1&&!tabs[0].checked)tabs[0].click();
-  }else if(pages.length>1)return fail("owner_page_ambiguous");
+  }else if(actualMode!=="npc"&&pages.length>1)return fail("owner_page_ambiguous");
   all=refresh();
   if(!all.some(e=>visible(e)&&eligible(e))){
    const eligibleTargets=all.filter(eligible);
@@ -118,9 +123,12 @@ function control(identity,edit,mode,expected,deadline){
    const matching=eligibleTargets.filter(e=>e.type==="checkbox"?e.checked===expected:e.value===expected);
    // A hidden mirror must not prevent opening the unique editable panel.
    const targets=matching.length?matching:eligibleTargets;
-   const paths=targets.map(e=>({e,flags:matchingFlags(e)})).filter(x=>x.flags.length);
+   const paths=targets.map(e=>({e,flags:matchingFlags(e).filter(t=>actualMode!=="npc"||scalar?t.name==="attr_npc_options-flag"||actualMode!=="npc":(t.classList.contains("options-flag")||t.classList.contains("sheet-options-flag")))})).filter(x=>x.flags.length);
    if(paths.length===1){
-    for(const t of paths[0].flags)if(!t.checked)t.click();
+    for(const t of paths[0].flags)if(!t.checked){
+     if(actualMode==="npc"&&!visible(t))return fail("npc_presentation_toggle_hidden");
+     t.click();
+    }
    }else if(paths.length>1)return fail("presentation_control_ambiguous");
   }
   all=refresh();
@@ -176,6 +184,7 @@ function control(identity,edit,mode,expected,deadline){
   const describe=h=>{
    if(!h)return "none";
    const cls=c=>h.classList?.contains(c)||h.classList?.contains("sheet-"+c);
+   if(cls("npc_options-flag"))return "npc_options_flag";
    if(cls("inventorysubflag"))return "inventorysubflag";
    if(cls("options-flag"))return "options_flag";
    if(cls("details-flag"))return "details_flag";
@@ -193,7 +202,7 @@ function control(identity,edit,mode,expected,deadline){
    }
   }
   if(!points.length){
-   const reason=hits.includes("inventorysubflag")?"pointer_inventorysubflag":hits.includes("options_flag")?"pointer_options_flag":hits.includes("details_flag")?"pointer_details_flag":hits.includes("other_form_control")?"pointer_other_control":!hits.length?"pointer_outside_viewport":"pointer_overlay";
+   const reason=hits.includes("npc_options_flag")?"pointer_npc_options_flag":hits.includes("inventorysubflag")?"pointer_inventorysubflag":hits.includes("options_flag")?"pointer_options_flag":hits.includes("details_flag")?"pointer_details_flag":hits.includes("other_form_control")?"pointer_other_control":!hits.length?"pointer_outside_viewport":"pointer_overlay";
    return {status:"blocked",reason,diagnostic:{hits:[...new Set(hits)],sampleCount:hits.length,visibleWidth:Math.max(0,right-left),visibleHeight:Math.max(0,bottom-top)}};
   }
   return {status:"ready",kind,optionIndex,point:points[0],diagnostic:{hits:[...new Set(hits)],sampleCount:hits.length+points.length,accessibleSamples:points.length}};
@@ -399,7 +408,7 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
    const remember=(index,p)=>{
     if(!p?.diagnostic)return;
     // Sanitized class categories only; no sheet values, DOM text or credentials.
-    const d=p.diagnostic,allowed=new Set(["inventorysubflag","options_flag","details_flag","other_form_control","button","div","span","label","td","section","body","html","other","none"]);
+    const d=p.diagnostic,allowed=new Set(["npc_options_flag","inventorysubflag","options_flag","details_flag","other_form_control","button","div","span","label","td","section","body","html","other","none"]);
     lastDiagnostic={index,reason:p.reason??"accessible",hits:Array.isArray(d.hits)?d.hits.filter(h=>allowed.has(h)).slice(0,12):[],accessibleSamples:Number.isInteger(d.accessibleSamples)?d.accessibleSamples:0};
    };
    try{
@@ -512,8 +521,8 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
     }
     return {...base,status:"ok",data:{stage:"native_input_observed",persistenceConfirmed:false,results},error:null};
    }catch(e){
-    const known=new Set(["access","editor_not_unique","editor_not_active","identity","context_changed","command_expired","read_disabled","roll20_permission_missing","debugger_permission_missing","write_session_revoked","window_not_focused","field_focus_lost","field_active_element_mismatch","field_document_not_focused","field_control_pointer_obstructed","field_pointer_inventorysubflag","field_pointer_options_flag","field_pointer_details_flag","field_pointer_other_control","field_pointer_outside_viewport","field_pointer_overlay","field_owner_page_ambiguous","field_pointer_moved","field_pointer_failed","pointer_invalid","sheet_iframe_not_unique","sheet_iframe_identity_mismatch","sheet_iframe_size_mismatch","sheet_iframe_geometry","sheet_iframe_obstructed","pointer_frame_unavailable","field_current_value_mismatch","field_control_not_unique_or_visible","field_control_unavailable","field_focus_failed","field_focus_changed","field_not_found","field_control_hidden_or_readonly","field_control_readonly","field_owner_page_hidden","field_section_simple_mode","field_presentation_open_but_hidden","field_presentation_flag_closed","field_presentation_flag_not_found","field_presentation_control_ambiguous","field_control_ambiguous","field_npc_open_edit_panel","field_sheet_mode_changed","field_npc_mode_required","field_npc_field_not_allowed","native_value_not_confirmed","row_change_not_observed","row_inspection_failed","unexpected_row_delta"]);
-    const reason=known.has(e?.message)?e.message:phase==="debugger_attach"?"debugger_attach_failed":"operation_failed";
+    const known=new Set(["access","editor_not_unique","editor_not_active","identity","context_changed","command_expired","read_disabled","roll20_permission_missing","debugger_permission_missing","write_session_revoked","window_not_focused","field_focus_lost","field_active_element_mismatch","field_document_not_focused","field_control_pointer_obstructed","field_pointer_inventorysubflag","field_pointer_options_flag","field_pointer_details_flag","field_pointer_other_control","field_pointer_outside_viewport","field_pointer_overlay","field_owner_page_ambiguous","field_pointer_moved","field_pointer_failed","pointer_invalid","sheet_iframe_not_unique","sheet_iframe_identity_mismatch","sheet_iframe_size_mismatch","sheet_iframe_geometry","sheet_iframe_obstructed","pointer_frame_unavailable","field_current_value_mismatch","field_control_not_unique_or_visible","field_control_unavailable","field_focus_failed","field_focus_changed","field_not_found","field_control_hidden_or_readonly","field_control_readonly","field_owner_page_hidden","field_section_simple_mode","field_presentation_open_but_hidden","field_presentation_flag_closed","field_presentation_flag_not_found","field_presentation_control_ambiguous","field_control_ambiguous","field_npc_open_edit_panel","field_npc_presentation_toggle_hidden","field_npc_row_section_not_allowed","field_pointer_npc_options_flag","field_scope_invalid","field_sheet_mode_changed","field_npc_mode_required","field_npc_field_not_allowed","native_value_not_confirmed","row_change_not_observed","row_inspection_failed","unexpected_row_delta"]);
+    const reason=known.has(e?.message)||/^field_npc_(?:scalar|row)_field_not_allowed:[a-z][a-z0-9_]{0,127}$/.test(e?.message||"")?e.message:phase==="debugger_attach"?"debugger_attach_failed":"operation_failed";
     return reject((attempted?"write_uncertain_read_before_retry":"precondition")+":"+phase+":"+reason);
    }
    finally{if(dbg)try{await chromeApi.debugger.detach(dbg)}catch{}}
