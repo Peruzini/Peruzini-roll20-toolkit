@@ -344,7 +344,7 @@ function mapFramePoint(identity,p){
  if(x<0||y<0||x>=innerWidth||y>=innerHeight||document.elementFromPoint(x,y)!==f)return fail("sheet_iframe_obstructed");
  return {status:"ready",x,y};
 }
-function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
+function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true,clock=Date.now}){
  const KEY="peruziniGeneralWriteSession",store=chromeApi.storage.session;
  let flight=Promise.resolve(),lastDiagnostic=null;const serial=fn=>{const p=flight.then(fn,fn);flight=p.catch(()=>{});return p;};
  const editor=url=>{try{const u=new URL(url);return u.origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(u.pathname)}catch{return false}};
@@ -374,7 +374,7 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
   if(!await chromeApi.permissions.contains({origins:["https://app.roll20.net/*"]}))throw Error("roll20_permission_missing");
   if(!await chromeApi.permissions.contains({permissions:["debugger"]}))throw Error("debugger_permission_missing");
   const grant=(await store.get(KEY))[KEY],t=await chromeApi.tabs.get(c.t.id);
-  if(!grant||grant.sessionId!==g.sessionId)throw Error("write_session_revoked");
+  if(!grant||grant.sessionId!==g.sessionId||!await authorize(g.target))throw Error("write_session_revoked");
   if(t.url!==c.t.url||t.windowId!==c.t.windowId)throw Error("context_changed");
   if(!t.active)throw Error("editor_not_active");
   const w=await chromeApi.windows.get(t.windowId);if(!w.focused)throw Error("window_not_focused");
@@ -400,6 +400,7 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
   arm:()=>serial(async()=>{
    await clear();
    const c=await context(clock()+60000);
+   if(!await authorize(c.i))return {state:"write_blocked"};
    if(!await chromeApi.permissions.contains({permissions:["debugger"]}))return {state:"permission_required"};
    const grant={sessionId:crypto.randomUUID(),target:{campaignId:c.i.campaignId,characterId:c.i.characterId},tabId:c.t.id,windowId:c.t.windowId,url:c.t.url,frameName:c.i.frameName,characterName:c.i.characterName,sheetMode:c.i.sheetMode??null};
    await store.set({[KEY]:grant});return {state:"write_enabled",characterName:c.i.characterName};

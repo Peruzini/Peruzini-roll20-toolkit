@@ -1,0 +1,29 @@
+const test=require("node:test"),assert=require("node:assert/strict");
+const {createController,allowed,KEY,INFLIGHT}=require("../extension/journal-batch.js");
+const {CAMPAIGN,FOLDER}=require("../extension/journal-scope.js");
+const now=1000,m={characterId:"npc-a",characterName:"Polvo gigante"},p={state:"journal_preview",campaignId:CAMPAIGN,folderName:FOLDER,folderId:"folder",members:[m]},target={campaignId:CAMPAIGN,characterId:m.characterId},cmd={version:"r20-bridge-1",requestId:"req",type:"edit_sheet_fields",target,expiresAt:now+60000,edits:[{section:null,rowId:null,field:"npc_senses",before:"",after:"11"}]};
+function fixture(opts={}){
+ const db={},calls=[],tab={id:1,windowId:2,url:"https://app.roll20.net/editor/",active:true};let ctl,member=p;
+ const writer={clear:async()=>{calls.push("clear")},arm:async()=>{calls.push("arm");assert.equal(await ctl.authorize(target),true);return {state:"write_enabled"}}};
+ const chromeApi={storage:{session:{get:async k=>({[k]:db[k]}),set:async o=>Object.assign(db,o),remove:async k=>delete db[k]}},permissions:{contains:async()=>true},tabs:{query:async()=>[tab],get:async()=>tab},scripting:{executeScript:async()=>[{frameId:0,result:true}]}};
+ const result={status:"ok",data:{persistenceConfirmed:false}};
+ ctl=createController({chromeApi,enabled:async()=>true,writer,manualExecute:async c=>{calls.push("execute:"+c.target.characterId);return result},navigatorFactory:current=>({roundTrip:async(g,t,op)=>{calls.push("open");assert.ok(await current(g));if(opts.cancel){await ctl.cancel();return {state:"blocked",reason:"grant_revoked",recoveryRequired:true}}const r=await op(async()=>{assert.ok(await current(g))});calls.push("reopen");return opts.fail?{state:"blocked",reason:"snapshot_changed",recoveryRequired:true}:{state:"verified",result:r}}}),inventory:async()=>member,clock:()=>now,nonce:()=>"grant"});
+ return {ctl,calls,db,result,move:()=>{member={...p,members:[]}}};
+}
+test("10C one local selection, automatic arm, legacy result and successful reopen",async()=>{
+ const f=fixture();assert.equal((await f.ctl.approve([m])).state,"journal_approved");assert.equal(await f.ctl.authorize(target),false);assert.deepEqual(await f.ctl.execute(cmd),f.result);assert.equal(f.db[INFLIGHT],undefined);assert.ok(f.db[KEY]);assert.equal(f.calls.filter(x=>x==="arm").length,1);assert.ok(f.calls.includes("reopen"));assert.equal(await f.ctl.authorize(target),false);
+ assert.equal((await f.ctl.execute({...cmd,target:{...target,characterId:"other"}})).error,"journal_scope_or_command_blocked");assert.equal(f.calls.filter(x=>x==="open").length,1);
+});
+test("10C no grant uses original path; no automatic remove, PC fields or identity mutation",async()=>{
+ const f=fixture();assert.deepEqual(await f.ctl.execute(cmd),f.result);assert.ok(!f.calls.includes("open"));
+ for(const c of [{...cmd,type:"manage_sheet_row",rowAction:{action:"remove"}},{...cmd,edits:[{section:null,rowId:null,field:"npc_name"}]},{...cmd,type:"create_sheet_rows",rows:[{section:"attack",fields:{name:"bad"}}]}])assert.equal(allowed(c),false);
+});
+test("10C uncertain execution stops batch durably; no fallthrough or retry",async()=>{
+ for(const opts of [{fail:true},{cancel:true}]){
+  const f=fixture(opts);await f.ctl.approve([m]);const r=await f.ctl.execute(cmd);assert.equal(r.status,"error");assert.ok(f.db[INFLIGHT]);assert.equal(f.db[KEY],undefined);assert.equal((await f.ctl.execute(cmd)).error,"journal_recovery_required");assert.equal((await f.ctl.manualArm()).state,"write_blocked");
+ }
+});
+test("10C changed folder membership, stale selection and unfinished flight fail closed",async()=>{
+ const f=fixture();assert.equal((await f.ctl.approve([{...m,characterName:"Other"}])).state,"journal_blocked");await f.ctl.approve([m]);f.move();assert.equal((await f.ctl.execute(cmd)).error,"journal_scope_or_command_blocked");assert.ok(!f.calls.includes("open"));
+ const x=fixture();x.db[INFLIGHT]={requestId:"prior"};assert.equal((await x.ctl.approve([m])).reason,"recovery_required");assert.equal((await x.ctl.execute(cmd)).error,"journal_recovery_required");
+});

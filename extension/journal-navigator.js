@@ -91,10 +91,10 @@ function comparable(data){
 function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),nonce=()=>crypto.randomUUID(),inventory=()=>scope.preview({chromeApi,enabled})}){
  // No remote grants or persistence in 10B. Caller must serialize with writer.
  let busy=false,blocked=false;
- const run=async(grant,target)=>{
+ const run=async(grant,target,operation=null,commandDeadline=Infinity)=>{
   if(busy||blocked)return {state:"blocked",reason:busy?"navigator_busy":"recovery_required"};
-  busy=true;let phase="preflight",attempted=false;
-  const deadline=Math.min(grant?.expiresAt??0,clock()+60000);
+  busy=true;let phase="preflight",attempted=false,result=null;
+  const deadline=Math.min(grant?.expiresAt??0,commandDeadline,clock()+(operation?110000:60000));
   const requireLive=async()=>{
    if(clock()>=deadline||!await enabled()||!await grantCurrent(grant))throw Error("grant_revoked_or_expired");
    const p=await inventory();const t=await chromeApi.tabs.get(grant.context.tabId);
@@ -139,11 +139,13 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
   };
   try{
    if(!member||!validId(grant?.grantId))throw Error("target_not_approved");
-   await check();let token=nonce();await open(token);const before=await read(token);await close(token);
+   await check();let token=nonce();await open(token);
+   if(operation){phase="operation";result=await operation(async()=>{await assertSheet(token);});if(result?.status!=="ok"||result?.data?.outcome==="partial")throw Error("operation_incomplete");await assertSheet(token);}
+   const before=await read(token);await close(token);
    phase="reopen";token=nonce();await open(token);const after=await read(token);
    if(before!==after)throw Error("snapshot_changed");
-   await close(token);return {state:"verified",characterId:target.characterId,persistenceConfirmed:true,readOnly:true};
-  }catch(e){if(attempted)blocked=true;return {state:"blocked",phase,reason:/^[a-z_]{1,60}$/.test(e?.message||"")?e.message:"navigation_failed",recoveryRequired:attempted};}
+   await close(token);return {state:"verified",characterId:target.characterId,persistenceConfirmed:true,readOnly:!operation,...(operation?{result}:{})};
+  }catch(e){if(attempted)blocked=true;return {state:"blocked",phase,reason:/^[a-z_]{1,60}$/.test(e?.message||"")?e.message:"navigation_failed",recoveryRequired:attempted,...(result?{result}:{})};}
   finally{busy=false;}
  };
  return {roundTrip:run};
