@@ -109,7 +109,10 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
  let busy=false,blocked=false;
  const run=async(grant,target,operation=null,commandDeadline=Infinity)=>{
   if(busy||blocked)return {state:"blocked",reason:busy?"navigator_busy":"recovery_required"};
-  busy=true;let phase="preflight",attempted=false,result=null;
+  busy=true;let phase="preflight",cycle="first",step="start",attempted=false,result=null;const started=clock(),trace=[];
+  const mark=(next,state="enter")=>{step=next;trace.push({cycle,phase,step,state,ms:Math.max(0,Math.min(120000,clock()-started))});if(trace.length>40)trace.shift();};
+  const classify=e=>{const m=String(e?.message??"");if(/^[a-z_]{1,60}$/.test(m))return m;const known=[[/frame (?:was |has been )?removed|no frame with id|frame not found/i,"frame_removed"],[/cannot access contents|missing host permission|cannot access a chrome/i,"host_access_denied"],[/extension context invalidated/i,"extension_context_invalidated"],[/Identidade não confirmada/i,"reader_identity_missing"],[/Alvo mudou durante a leitura/i,"reader_identity_changed_during"],[/Alvo mudou após leitura/i,"reader_identity_changed_after"],[/Campos indisponíveis/i,"reader_fields_unavailable"],[/Modo de ficha mudou/i,"reader_mode_changed"],[/Cannot read properties of undefined|Cannot read properties of null/i,"missing_property"],[/is not a function/i,"not_a_function"],[/not iterable/i,"not_iterable"],[/is not defined/i,"reference_missing"]];for(const [pattern,code] of known)if(pattern.test(m))return code;return ["TypeError","ReferenceError","RangeError","SyntaxError","DOMException"].includes(e?.name)?e.name.toLowerCase():"unexpected_exception";};
+  const detail=(reason)=>({cycle,phase,step,reason,trace:trace.slice(-24)});
   const deadline=Math.min(grant?.expiresAt??0,commandDeadline,clock()+(operation?110000:60000));
   const requireLive=async()=>{
    if(clock()>=deadline||!await enabled()||!await grantCurrent(grant))throw Error("grant_revoked_or_expired");
@@ -120,16 +123,16 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
   const member=grant?.members?.find(m=>m.characterId===target?.characterId);
   const check=async()=>{await requireLive();};
   const call=async(mode,token)=>{
-   const t=await requireLive();
+   mark("guard_"+mode);const t=await requireLive();mark("dom_"+mode);
    const raw=JSON.stringify({folderId:grant.folderId,characterId:target.characterId,characterName:member.characterName,nonce:token,deadline});
    const r=await chromeApi.scripting.executeScript({target:{tabId:t.id,frameIds:[0]},func:controlJournal,args:[raw,mode]});
    if(r.length!==1||r[0].frameId!==0||!r[0].result)throw Error("frame_unverified");
    const v=r[0].result;
    if(v.state==="blocked")throw Error(/^[a-z_]{1,60}$/.test(v.reason)?v.reason:"native_blocked");
-   return v.state;
+   mark("dom_"+mode,v.state);return v.state;
   };
   const poll=async(fn,accept)=>{for(let n=0;n<24&&clock()<deadline;n++){const v=await fn();if(accept(v))return v;await sleep(250)}throw Error("navigation_timeout")};
-  const scan=async()=>{const t=await requireLive();return reader.scan(t.id)};
+  const scan=async()=>{mark("scan_guard");const t=await requireLive();mark("scan_frames");const s=await reader.scan(t.id);mark("scan_frames",s?.resolved?.identity?"identified":s?.resolved?.candidateCount===0?"empty":"unresolved");return s};
   const correct=s=>identity.targetMatches(s.resolved,target)&&s.resolved.identity?.sheetMode==="npc"&&s.resolved.identity?.characterName===member.characterName;
   const assertSheet=async token=>{if(await call("verify",token)!=="ready")throw Error("dialog_unverified");const s=await scan();if(!correct(s))throw Error("identity_mismatch");return s;};
   const open=async token=>{
@@ -157,9 +160,9 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
   };
   const read=async token=>{
    phase="read";const t=await requireLive(),s=await assertSheet(token);
-   const result=await reader.read(t.id,s,async()=>{await check();await assertSheet(token);});
+   mark("reader_read");const result=await reader.read(t.id,s,async()=>{await check();await assertSheet(token);mark("reader_read");});mark("reader_read","returned");
    if(result?.identity?.campaignId!==target.campaignId||result.identity.characterId!==target.characterId||result.identity.characterName!==member.characterName)throw Error("read_identity_mismatch");
-   await assertSheet(token);return comparable(result);
+   await assertSheet(token);mark("compare_snapshot");const value=comparable(result);mark("compare_snapshot","ok");return value;
   };
   const close=async token=>{
    phase="close";await assertSheet(token);
@@ -169,13 +172,13 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
   };
   try{
    if(!member||!validId(grant?.grantId))throw Error("target_not_approved");
-   await check();let token=nonce();await open(token);
-   if(operation){phase="operation";result=await operation(async()=>{await assertSheet(token);});if(result?.status!=="ok"||result?.data?.outcome==="partial")throw Error("operation_incomplete");await assertSheet(token);}
+   mark("initial_guard");await check();let token=nonce();await open(token);
+   if(operation){phase="operation";mark("invoke_command");result=await operation(async()=>{await assertSheet(token);mark("invoke_command");});mark("invoke_command","returned");if(result?.status!=="ok"||result?.data?.outcome==="partial")throw Error("operation_incomplete");await assertSheet(token);}
    const before=await read(token);await close(token);
-   phase="reopen";token=nonce();await open(token);const after=await read(token);
-   if(before!==after)throw Error("snapshot_changed");
-   await close(token);return {state:"verified",characterId:target.characterId,persistenceConfirmed:true,readOnly:!operation,...(operation?{result}:{})};
-  }catch(e){if(attempted)blocked=true;return {state:"blocked",phase,reason:/^[a-z_]{1,60}$/.test(e?.message||"")?e.message:"navigation_failed",recoveryRequired:attempted,...(result?{result}:{})};}
+   cycle="reopen";phase="reopen";mark("reopen_start");token=nonce();await open(token);const after=await read(token);
+   phase="compare";mark("compare_reopened");if(before!==after)throw Error("snapshot_changed");
+   await close(token);phase="complete";mark("roundtrip","ok");return {state:"verified",characterId:target.characterId,persistenceConfirmed:true,readOnly:!operation,diagnostic:detail("verified"),...(operation?{result}:{})};
+  }catch(e){if(attempted)blocked=true;const reason=classify(e);return {state:"blocked",phase,reason,diagnostic:detail(reason),recoveryRequired:attempted,...(result?{result}:{})};}
   finally{busy=false;}
  };
  return {roundTrip:run};

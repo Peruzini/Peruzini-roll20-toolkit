@@ -1,5 +1,5 @@
 const test=require("node:test"),assert=require("node:assert/strict");
-const {createController,allowed,KEY,INFLIGHT}=require("../extension/journal-batch.js");
+const {createController,allowed,KEY,INFLIGHT,DIAG}=require("../extension/journal-batch.js");
 const {CAMPAIGN,FOLDER}=require("../extension/journal-scope.js");
 const now=1000,m={characterId:"npc-a",characterName:"Polvo gigante"},p={state:"journal_preview",campaignId:CAMPAIGN,folderName:FOLDER,missionFolderName:"A Maldição de Porto Alvor",parentFolderId:"parent-peruzini",folderId:"folder",members:[m]},target={campaignId:CAMPAIGN,characterId:m.characterId},cmd={version:"r20-bridge-1",requestId:"req",type:"edit_sheet_fields",target,expiresAt:now+60000,edits:[{section:null,rowId:null,field:"npc_senses",before:"",after:"11"}]};
 function fixture(opts={}){
@@ -7,7 +7,7 @@ function fixture(opts={}){
  const writer={clear:async()=>{calls.push("clear")},arm:async()=>{calls.push("arm");assert.equal(await ctl.authorize(target),true);return {state:"write_enabled"}}};
  const chromeApi={storage:{session:{get:async k=>({[k]:db[k]}),set:async o=>Object.assign(db,o),remove:async k=>delete db[k]}},permissions:{contains:async()=>true},tabs:{query:async()=>[tab],get:async()=>tab},scripting:{executeScript:async()=>[{frameId:0,result:true}]}};
  const result={status:"ok",data:{persistenceConfirmed:false}};
- ctl=createController({chromeApi,enabled:async()=>true,writer,manualExecute:async c=>{calls.push("execute:"+c.target.characterId);return result},navigatorFactory:current=>({roundTrip:async(g,t,op)=>{calls.push("open");assert.ok(await current(g));if(opts.cancel){await ctl.cancel();return {state:"blocked",reason:"grant_revoked",recoveryRequired:true}}const r=await op(async()=>{assert.ok(await current(g))});calls.push("reopen");return opts.fail?{state:"blocked",reason:"snapshot_changed",recoveryRequired:true}:{state:"verified",result:r}}}),inventory:async()=>member,clock:()=>now,nonce:()=>"grant"});
+ ctl=createController({chromeApi,enabled:async()=>true,writer,manualExecute:async c=>{calls.push("execute:"+c.target.characterId);return result},navigatorFactory:current=>({roundTrip:async(g,t,op)=>{calls.push("open");assert.ok(await current(g));if(opts.cancel){await ctl.cancel();return {state:"blocked",reason:"grant_revoked",recoveryRequired:true}}const r=await op(async()=>{assert.ok(await current(g))});calls.push("reopen");return opts.fail?{state:"blocked",reason:"snapshot_changed",recoveryRequired:true,diagnostic:{cycle:"reopen",phase:"compare",step:"compare_reopened",reason:"snapshot_changed",trace:[]}}:{state:"verified",result:r}}}),inventory:async()=>member,clock:()=>now,nonce:()=>"grant"});
  return {ctl,calls,db,result,move:()=>{member={...p,members:[]}}};
 }
 test("10C one local selection, automatic arm, legacy result and successful reopen",async()=>{
@@ -27,3 +27,5 @@ test("10C changed folder membership, stale selection and unfinished flight fail 
  const f=fixture();assert.equal((await f.ctl.approve([{...m,characterName:"Other"}])).state,"journal_blocked");await f.ctl.approve([m]);f.move();assert.equal((await f.ctl.execute(cmd)).error,"journal_scope_or_command_blocked");assert.ok(!f.calls.includes("open"));
  const x=fixture();x.db[INFLIGHT]={requestId:"prior"};assert.equal((await x.ctl.approve([m])).reason,"recovery_required");assert.equal((await x.ctl.execute(cmd)).error,"journal_recovery_required");
 });
+
+test("10D10 diagnostic survives failure locally and is encoded within existing MCP error limit",async()=>{const f=fixture({fail:true});await f.ctl.approve([m]);const r=await f.ctl.execute(cmd);assert.equal(r.error,"journal_execution_uncertain:reopen:compare:compare_reopened:snapshot_changed");assert.equal(r.data,null);assert.ok(r.error.length<=200);assert.deepEqual((await f.ctl.status()).diagnostic,f.db[DIAG]);assert.equal(f.db[DIAG].reason,"snapshot_changed");});

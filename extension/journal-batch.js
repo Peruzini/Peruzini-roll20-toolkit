@@ -1,6 +1,6 @@
 (function(root){"use strict";
 const scope=typeof module!=="undefined"&&module.exports?require("./journal-scope.js"):root.PeruziniJournalScope;
-const KEY="peruziniJournalBatch10C",INFLIGHT="peruziniJournalBatchFlight10C";
+const KEY="peruziniJournalBatch10C",INFLIGHT="peruziniJournalBatchFlight10C",DIAG="peruziniJournalDiagnostic10D10";
 const groups=new Set(["npctrait","npcaction","npcbonusaction","npcreaction","npcaction-l","npcaction-m"]);
 const scalars=new Set(["npc_type","npc_challenge","npc_xp","npc_languages","npc_senses","npc_vulnerabilities","npc_resistances","npc_immunities","npc_condition_immunities","npc_ac","npc_actype","npc_speed","hp","hp_max","npc_hpformula","npc_legendary_actions",...["strength","dexterity","constitution","intelligence","wisdom","charisma"].map(x=>x+"_base"),...["str","dex","con","int","wis","cha"].map(x=>"npc_"+x+"_save_base"),...["acrobatics","animal_handling","arcana","athletics","deception","history","insight","intimidation","investigation","medicine","nature","perception","performance","persuasion","religion","sleight_of_hand","stealth","survival"].map(x=>"npc_"+x+"_base")]);
 const rowFields=new Set(["name","description","attack_flag","attack_type","attack_range","attack_tohit","attack_target","attack_damage","attack_damagetype","attack_damage2","attack_damagetype2"]);
@@ -74,7 +74,8 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
     }
     const result=await manualExecute(c);await writer.clear();return result;
    },c.expiresAt);
-   if(r?.state!=="verified"){await store.remove(KEY);return block(c,"journal_"+(r?.recoveryRequired?"execution_uncertain":"navigation_blocked")+":"+(/^[a-z_]{1,60}$/.test(r?.reason||"")?r.reason:"unknown"))}
+   if(r?.diagnostic)await store.set({[DIAG]:r.diagnostic});
+   if(r?.state!=="verified"){await store.remove(KEY);const d=r?.diagnostic,safe=x=>typeof x==="string"&&/^[a-z_]{1,60}$/.test(x)?x:"unknown";const context=d?":"+safe(d.cycle)+":"+safe(d.phase)+":"+safe(d.step):"";return block(c,("journal_"+(r?.recoveryRequired?"execution_uncertain":"navigation_blocked")+context+":"+safe(r?.reason)).slice(0,200))}
    await store.remove(INFLIGHT);
    // Existing server contracts require persistenceConfirmed:false in write
    // results. Do not modify payload; reopening was verified locally.
@@ -83,11 +84,11 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
   finally{active=null;if(managed)await writer.clear();busy=false}
  };
  const manualArm=async()=>{if(busy||await get(KEY)||await get(INFLIGHT))return {state:"write_blocked",reason:"journal_active_or_recovery"};busy=true;try{return await writer.arm()}finally{busy=false}};
- const status=async()=>{const g=await get(KEY),f=await get(INFLIGHT);return {state:f?"journal_recovery_required":g&&clock()<g.expiresAt?"journal_approved":"journal_idle",count:g?.members?.length??0,expiresAt:g?.expiresAt??null}};
+ const status=async()=>{const g=await get(KEY),f=await get(INFLIGHT);return {state:f?"journal_recovery_required":g&&clock()<g.expiresAt?"journal_approved":"journal_idle",count:g?.members?.length??0,expiresAt:g?.expiresAt??null,diagnostic:(await get(DIAG))??null}};
  // Explicit recovery button only clears local lock after all dialogs are
  // closed; no write retry or deletion. User must inspect prior outcome first.
  const recover=async()=>{if(busy)return {state:"journal_blocked",reason:"busy"};busy=true;try{if(await get(KEY))return {state:"journal_blocked",reason:"cancel_first"};const flight=await get(INFLIGHT);if(!flight)return {state:"journal_idle"};const p=await inventory();if(!scope.validPreview(p))return {state:"journal_blocked",reason:"journal_unverified"};const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>{try{return new URL(t.url).origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(new URL(t.url).pathname)}catch{return false}});if(tabs.length!==1||!tabs[0].active)return {state:"journal_blocked",reason:"editor_not_active"};const r=await chromeApi.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:()=>{const open=Array.from(document.querySelectorAll(".ui-dialog")).some(d=>d.getClientRects().length&&getComputedStyle(d).visibility!=="hidden"&&getComputedStyle(d).display!=="none");if(open)return false;delete globalThis.__peruziniJournalNavigator10B;return true}});if(r.length!==1||r[0].frameId!==0||r[0].result!==true)return {state:"journal_blocked",reason:"close_open_dialogs"};await writer.clear();await store.remove(INFLIGHT);return {state:"journal_idle"}}finally{busy=false}};
  return {approve,cancel,execute,authorize,manualArm,status,recover};
 }
-const api={createController,allowed,KEY,INFLIGHT};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniJournalBatch=api;
+const api={createController,allowed,KEY,INFLIGHT,DIAG};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniJournalBatch=api;
 })(globalThis);

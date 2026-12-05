@@ -13,13 +13,13 @@ function fixture(opts={}){
   if(mode==="idle"&&open){state="blocked";reason="dialog_already_open"}
   if(mode==="open"){open=true;claimed=false;sheetActive=!opts.needsTab;state="dispatched"}
   if(mode==="claim"){claimed=true;state="claimed"}
-  if(mode==="sheet"){sheetActive=true;state="dispatched";}
+  if(mode==="sheet"){if(opts.sheetThrow)throw new TypeError("Cannot read properties of undefined (reading private-field)");sheetActive=true;state="dispatched";}
   if(mode==="verify")assert.ok(open&&claimed);
-  if(mode==="close"){assert.ok(open&&claimed);open=false;state="dispatched"}
+  if(mode==="close"){assert.ok(open&&claimed);if(opts.closeThrow)throw Error("Frame was removed");open=false;state="dispatched"}
   if(mode==="wait_closed")state="closed";
   return [{frameId:0,result:{state,reason}}];
  }}};
- const reader={scan:async()=>({resolved:open&&sheetActive?{status:"identified-candidate",candidateCount:1,identity:{...target,characterId:opts.wrongIdentity?"foreign":"npc-a",characterName:member.characterName,sheetMode:opts.pc?"pc":"npc"}}:{status:"unknown",candidateCount:opts.preexisting?1:0}}),read:async(_t,_s,check)=>{await check();reads++;return reads===2&&opts.changed?{...snap,sections:{npcCombat:{npc_ac:"13"}}}:snap}};
+ const reader={scan:async()=>({resolved:open&&sheetActive?{status:"identified-candidate",candidateCount:1,identity:{...target,characterId:opts.wrongIdentity?"foreign":"npc-a",characterName:member.characterName,sheetMode:opts.pc?"pc":"npc"}}:{status:"unknown",candidateCount:opts.preexisting?1:0}}),read:async(_t,_s,check)=>{await check();reads++;if(opts.readThrow)throw Error("Campos indisponíveis.");return reads===2&&opts.changed?{...snap,sections:{npcCombat:{npc_ac:"13"}}}:snap}};
  const nav=createNavigator({chromeApi,reader,identity:{targetMatches:(s,t)=>s.identity?.campaignId===t.campaignId&&s.identity?.characterId===t.characterId},enabled:async()=>true,grantCurrent:async()=>!opts.revoke||++checks<opts.revoke,clock:()=>now,sleep:async()=>{},nonce:()=>"token-"+(++token),inventory:async()=>opts.moved?{...p,members:[]}:p});
  return {nav,calls,reads:()=>reads};
 }
@@ -66,3 +66,6 @@ test("10B injected controller refuses obstructed open, foreign or replaced dialo
 
 test("10D8 already active NPC sheet skips tab click; inactive sheet gets one click per open",async()=>{for(const needsTab of [false,true]){const f=fixture({needsTab}),r=await f.nav.roundTrip(grant,target);assert.equal(r.state,"verified");assert.equal(f.calls.filter(x=>x==="sheet").length,needsTab?2:0);}});
 test("10D8 native tab variants, exact caption, absent and ambiguous controls",()=>{for(const opts of [{tabAttrs:{"aria-controls":"character-sheet"},tabText:""},{tabAttrs:{},tabText:"Ficha de personagem"}]){const f=domFixture(opts);f.call("open");f.call("claim");f.hitTab();assert.equal(f.call("sheet").state,"dispatched");assert.equal(f.counts()[1],1);}const a=domFixture({noTab:true});a.call("open");a.call("claim");assert.equal(a.call("sheet").state,"waiting");const b=domFixture({ambiguous:true});b.call("open");b.call("claim");assert.equal(b.call("sheet").reason,"sheet_tab_ambiguous");assert.equal(b.counts()[1],0);const c=domFixture({tabAttrs:{"role":"tab","aria-selected":"true","data-tab":"charsheet"}});c.call("open");c.call("claim");assert.equal(c.call("sheet").state,"active");assert.equal(c.counts()[1],0);});
+
+test("10D10 diagnostic distinguishes phase and substep, never echoes exception details",async()=>{for(const [opts,phase,step,reason] of [[{needsTab:true,sheetThrow:true},"sheet","dom_sheet","missing_property"],[{closeThrow:true},"close","dom_close","frame_removed"],[{readThrow:true},"read","reader_read","reader_fields_unavailable"]]){const f=fixture(opts),r=await f.nav.roundTrip(grant,target);assert.equal(r.state,"blocked");assert.equal(r.diagnostic.phase,phase);assert.equal(r.diagnostic.step,step);assert.equal(r.diagnostic.reason,reason);assert.equal(r.diagnostic.cycle,"first");assert.ok(r.diagnostic.trace.length<=24);assert.ok(!JSON.stringify(r.diagnostic).includes("private-field"));}});
+test("10D10 reopened snapshot difference is attributed to second cycle",async()=>{const f=fixture({changed:true}),r=await f.nav.roundTrip(grant,target);assert.equal(r.diagnostic.cycle,"reopen");assert.equal(r.diagnostic.phase,"compare");assert.equal(r.diagnostic.step,"compare_reopened");assert.equal(r.reason,"snapshot_changed");});
