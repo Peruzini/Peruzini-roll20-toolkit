@@ -5,21 +5,21 @@ const target={campaignId:CAMPAIGN,characterId:"npc-a"},member={characterId:"npc-
 const keys={npctrait:"npcTraits",npcaction:"npcActions",npcbonusaction:"npcBonusActions",npcreaction:"npcReactions","npcaction-l":"npcLegendaryActions","npcaction-m":"npcMythicActions"};
 const snap={identity:{...target,characterName:member.characterName},sections:{npcCombat:{npc_ac:"12"}},repeated:Object.fromEntries(Object.values(keys).map(k=>[k,{status:"not-observed",rows:[]}])),coverage:{sheetMode:"npc",npcNativeRows:Object.keys(keys).map(section=>({section,count:0,rows:[],truncated:false}))}};
 function fixture(opts={}){
- let open=false,claimed=false,reads=0,calls=[],checks=0,token=0;
+ let open=false,claimed=false,sheetActive=false,reads=0,calls=[],checks=0,token=0;
  const tab={id:1,windowId:2,url:context.url,active:true};
  const chromeApi={tabs:{get:async()=>tab},scripting:{executeScript:async({func,args,target:frame})=>{
   assert.equal(func,controlJournal);assert.deepEqual(frame,{tabId:1,frameIds:[0]});const [raw,mode]=args,a=JSON.parse(raw);assert.equal(a.characterId,"npc-a");assert.equal(a.folderId,"folder-a");calls.push(mode);
   let state="ready",reason;
   if(mode==="idle"&&open){state="blocked";reason="dialog_already_open"}
-  if(mode==="open"){open=true;claimed=false;state="dispatched"}
+  if(mode==="open"){open=true;claimed=false;sheetActive=!opts.needsTab;state="dispatched"}
   if(mode==="claim"){claimed=true;state="claimed"}
-  if(mode==="sheet")state="dispatched";
+  if(mode==="sheet"){sheetActive=true;state="dispatched";}
   if(mode==="verify")assert.ok(open&&claimed);
   if(mode==="close"){assert.ok(open&&claimed);open=false;state="dispatched"}
   if(mode==="wait_closed")state="closed";
   return [{frameId:0,result:{state,reason}}];
  }}};
- const reader={scan:async()=>({resolved:open?{status:"identified-candidate",candidateCount:1,identity:{...target,characterId:opts.wrongIdentity?"foreign":"npc-a",characterName:member.characterName,sheetMode:opts.pc?"pc":"npc"}}:{status:"unknown",candidateCount:opts.preexisting?1:0}}),read:async(_t,_s,check)=>{await check();reads++;return reads===2&&opts.changed?{...snap,sections:{npcCombat:{npc_ac:"13"}}}:snap}};
+ const reader={scan:async()=>({resolved:open&&sheetActive?{status:"identified-candidate",candidateCount:1,identity:{...target,characterId:opts.wrongIdentity?"foreign":"npc-a",characterName:member.characterName,sheetMode:opts.pc?"pc":"npc"}}:{status:"unknown",candidateCount:opts.preexisting?1:0}}),read:async(_t,_s,check)=>{await check();reads++;return reads===2&&opts.changed?{...snap,sections:{npcCombat:{npc_ac:"13"}}}:snap}};
  const nav=createNavigator({chromeApi,reader,identity:{targetMatches:(s,t)=>s.identity?.campaignId===t.campaignId&&s.identity?.characterId===t.characterId},enabled:async()=>true,grantCurrent:async()=>!opts.revoke||++checks<opts.revoke,clock:()=>now,sleep:async()=>{},nonce:()=>"token-"+(++token),inventory:async()=>opts.moved?{...p,members:[]}:p});
  return {nav,calls,reads:()=>reads};
 }
@@ -43,13 +43,13 @@ test("10B comparison rejects truncated, unobserved or ambiguous native rows",()=
  assert.equal(comparable(snap),comparable(JSON.parse(JSON.stringify(snap))));
  for(const rows of [[],[...snap.coverage.npcNativeRows,snap.coverage.npcNativeRows[0]],snap.coverage.npcNativeRows.map((g,i)=>i?g:{...g,truncated:true}),snap.coverage.npcNativeRows.map((g,i)=>i?g:{...g,count:1,rows:[{rowId:"row-a"}]})])assert.throws(()=>comparable({...snap,coverage:{...snap.coverage,npcNativeRows:rows}}));
 });
-function domFixture(){
+function domFixture(opts={}){
  let visibleDialog=false,opened=0,closed=0,tabbed=0,foreign=false,obstructed=false,dialogReplaced=false;
  const node=(attrs={},textContent="")=>({isConnected:true,disabled:false,tagName:"BUTTON",textContent,classList:{contains:x=>x==="character"&&attrs["data-itemid"]==="npc-a"},getAttribute:k=>attrs[k]??null,getClientRects:()=>[{}],getBoundingClientRect:()=>({left:10,top:10,right:30,bottom:30}),scrollIntoView(){},contains(e){return e===this},closest:()=>null,querySelectorAll:()=>[]});
- const folder=node({"data-globalfolderid":"folder-a"}),row=node({"data-itemid":"npc-a"}),name=node({},member.characterName),other=node({"data-characterid":"foreign"}),d=node({"data-characterid":"npc-a"}),replacement=node({"data-characterid":"npc-a"}),tab=node(),close=node(),root=node();
+ const folder=node({"data-globalfolderid":"folder-a"}),row=node({"data-itemid":"npc-a"}),name=node({},member.characterName),other=node({"data-characterid":"foreign"}),d=node({"data-characterid":"npc-a"}),replacement=node({"data-characterid":"npc-a"}),tab=node(opts.tabAttrs??{"data-tab":"charsheet"},opts.tabText??"Character Sheet"),otherTab=node({"data-tab":"charsheet"},"Character Sheet"),close=node(),root=node();
  let hit=name;root.querySelectorAll=()=>[folder];folder.querySelectorAll=()=>[row];row.closest=s=>s==="[data-globalfolderid]"?folder:null;row.querySelectorAll=()=>[name];name.closest=s=>s==="[data-itemid]"?row:null;
- name.click=()=>{opened++;visibleDialog=true};tab.click=()=>tabbed++;close.click=()=>{closed++;visibleDialog=false};tab.closest=close.closest=s=>s===".ui-dialog"?d:null;
- d.querySelectorAll=s=>s.includes("charsheet")?[tab]:s===".ui-dialog-titlebar-close"?[close]:[];d.getClientRects=()=>visibleDialog?[{}]:[];
+ name.click=()=>{opened++;visibleDialog=true};tab.click=()=>tabbed++;close.click=()=>{closed++;visibleDialog=false};tab.closest=otherTab.closest=close.closest=s=>s===".ui-dialog"?d:null;
+ d.querySelectorAll=s=>s==='a,button,[role="tab"]'?(opts.noTab?[]:opts.ambiguous?[tab,otherTab]:[tab]):s===".ui-dialog-titlebar-close"?[close]:[];d.getClientRects=()=>visibleDialog?[{}]:[];
  const doc={querySelectorAll:s=>s==="#journalfolderroot"?[root]:s===".ui-dialog"?(visibleDialog?[foreign?other:dialogReplaced?replacement:d]:[]):[],elementFromPoint:()=>obstructed?other:hit};
  const sandbox={document:doc,getComputedStyle:()=>({visibility:"visible",display:"block"}),innerWidth:100,innerHeight:100,Date:{now:()=>now}};const run=vm.runInNewContext("("+controlJournal.toString()+")",sandbox);const a={folderId:"folder-a",characterId:"npc-a",characterName:member.characterName,nonce:"token-a",deadline:now+10000};
  return {call:(mode,patch={})=>run(JSON.stringify({...a,...patch}),mode),hitTab:()=>{hit=tab},hitClose:()=>{hit=close},obstruct:()=>{obstructed=true},foreign:()=>{foreign=true},replace:()=>{dialogReplaced=true},preopen:()=>{visibleDialog=true},counts:()=>[opened,tabbed,closed]};
@@ -63,3 +63,6 @@ test("10B injected controller refuses obstructed open, foreign or replaced dialo
  const c=domFixture();c.call("open");c.foreign();assert.equal(c.call("claim").reason,"foreign_dialog");assert.deepEqual(c.counts(),[1,0,0]);
  const d=domFixture();d.call("open");d.call("claim");assert.equal(d.call("close",{nonce:"other"}).reason,"ownership");d.replace();assert.equal(d.call("close").reason,"dialog_replaced");assert.deepEqual(d.counts(),[1,0,0]);
 });
+
+test("10D8 already active NPC sheet skips tab click; inactive sheet gets one click per open",async()=>{for(const needsTab of [false,true]){const f=fixture({needsTab}),r=await f.nav.roundTrip(grant,target);assert.equal(r.state,"verified");assert.equal(f.calls.filter(x=>x==="sheet").length,needsTab?2:0);}});
+test("10D8 native tab variants, exact caption, absent and ambiguous controls",()=>{for(const opts of [{tabAttrs:{"aria-controls":"character-sheet"},tabText:""},{tabAttrs:{},tabText:"Ficha de personagem"}]){const f=domFixture(opts);f.call("open");f.call("claim");f.hitTab();assert.equal(f.call("sheet").state,"dispatched");assert.equal(f.counts()[1],1);}const a=domFixture({noTab:true});a.call("open");a.call("claim");assert.equal(a.call("sheet").state,"waiting");const b=domFixture({ambiguous:true});b.call("open");b.call("claim");assert.equal(b.call("sheet").reason,"sheet_tab_ambiguous");assert.equal(b.counts()[1],0);const c=domFixture({tabAttrs:{"role":"tab","aria-selected":"true","data-tab":"charsheet"}});c.call("open");c.call("claim");assert.equal(c.call("sheet").state,"active");assert.equal(c.counts()[1],0);});

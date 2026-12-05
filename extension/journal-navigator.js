@@ -58,8 +58,24 @@ function controlJournal(raw,mode){
  if(owned.dialog!==d||owned.closing)return fail("dialog_replaced");
  if(mode==="verify")return {state:"ready"};
  if(mode==="sheet"){
-  const tabs=all(d,'.characterviewer a[data-tab="charsheet"]').filter(e=>e.closest(".ui-dialog")===d&&visible(e));
-  if(tabs.length!==1)return fail("sheet_tab_not_unique");
+  // Native tab variants: the marker may live on the button itself or
+  // on an enclosing tab element. Never match arbitrary page text.
+  const known=new Set(["charsheet","character-sheet","character_sheet","charactersheet"]);
+  const captions=new Set(["character sheet","ficha de personagem","ficha do personagem","ficha de personagem (classic)"]);
+  const clean=v=>String(v??"").trim().toLowerCase().replace(/^#/,"").replace(/\s+/g," ");
+  const controls=all(d,'a,button,[role="tab"]').filter(e=>e.closest(".ui-dialog")===d&&visible(e)&&!e.disabled&&e.getAttribute("aria-disabled")!=="true"&&!e.closest("[inert]"));
+  const explicit=e=>["data-tab","data-target","aria-controls","href"].some(k=>known.has(clean(e.getAttribute(k))));
+  const candidates=controls.filter(e=>{
+   if(explicit(e))return true;
+   const p=e.parentElement;
+   if(p&&p.closest(".ui-dialog")===d&&explicit(p)&&p.getAttribute("role")==="tab")return true;
+   return captions.has(clean(e.textContent))||captions.has(clean(e.getAttribute("aria-label")));
+  });
+  // A role=tab wrapper and its single matching button are one control.
+  const tabs=candidates.filter(e=>!candidates.some(c=>c!==e&&e.contains(c)));
+  if(tabs.length===0)return {state:"waiting"};
+  if(tabs.length!==1)return fail("sheet_tab_ambiguous");
+  if(tabs[0].getAttribute("aria-selected")==="true"||tabs[0].parentElement?.getAttribute("aria-selected")==="true")return {state:"active"};
   if(!click(tabs[0]))return fail("sheet_tab_obstructed");
   return {state:"dispatched"};
  }
@@ -121,8 +137,22 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
    const first=await scan();if(first.resolved?.candidateCount!==0)throw Error("sheet_already_open");
    phase="open";attempted=true;if(await call("open",token)!=="dispatched")throw Error("open_unconfirmed");
    await poll(()=>call("claim",token),x=>x==="claimed");
-   phase="sheet";if(await call("sheet",token)!=="dispatched")throw Error("sheet_unconfirmed");
-   await poll(async()=>{const s=await scan();if(s.resolved?.candidateCount>1||(s.resolved?.identity&&!correct(s)))throw Error("identity_mismatch");return s},correct);
+   phase="sheet";
+   const checkedScan=async()=>{const s=await scan();if(s.resolved?.candidateCount>1||(s.resolved?.identity&&!correct(s)))throw Error("identity_mismatch");return s;};
+   // Roll20 can reopen directly on the last-used Character Sheet tab.
+   // A complete verified NPC identity is stronger than a tab selector.
+   const initial=await checkedScan();
+   if(correct(initial))return assertSheet(token);
+   let dispatched=false,ready=false;
+   for(let n=0;n<12&&clock()<deadline;n++){
+    const current=await checkedScan();if(correct(current)){ready=true;break}
+    const v=await call("sheet",token);
+    if(v==="dispatched"||v==="active"){dispatched=true;break}
+    if(v!=="waiting")throw Error("sheet_unconfirmed");
+    await sleep(250);
+   }
+   if(!ready&&!dispatched)throw Error("sheet_tab_absent");
+   if(!ready)await poll(checkedScan,correct);
    return assertSheet(token);
   };
   const read=async token=>{
