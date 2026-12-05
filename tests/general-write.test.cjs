@@ -13,7 +13,9 @@ function setup(){
   storage:{session:{async get(k){return {[k]:state[k]}},async set(v){Object.assign(state,v)},async remove(k){delete state[k]}}},
   permissions:{contains:async()=>enabled},tabs:{query:async()=>[tab],get:async()=>tab,update:async(id,p)=>{assert.equal(id,1);tab.active=p.active;activations++;}},windows:{get:async()=>({focused:windowFocused}),update:async(id,p)=>{assert.equal(id,2);if(!failActivation)windowFocused=p.focused;activations++;}},
   scripting:{executeScript:async({func,args})=>{
-   const [identity,e,mode,expected]=args;
+   const [identity,wire,mode,expected]=args;
+   const e=func.name==="control"?JSON.parse(wire):wire;
+   if(func.name==="control"){assert.equal(typeof wire,"string");assert.deepEqual(e.section===null?[e.section,e.rowId]:[typeof e.section,typeof e.rowId],e.section===null?[null,null]:["string","string"]);}
    if(func.name==="mapFramePoint")return [{frameId:0,result:{status:"ready",x:e.x+100,y:e.y+100}}];
    let result;
    if(func.name==="controlRow"){

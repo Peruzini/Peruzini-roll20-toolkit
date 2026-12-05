@@ -66,7 +66,7 @@ function fixture({obstruction="center",hidden=false,section="inventory",field="i
  const scope={document:doc,window:{name:"fixture-frame",focus(){}},getComputedStyle:()=>({visibility:"visible",display:"block"}),innerWidth:500,innerHeight:400,Date,Array,Set,Number,Math};
  const run=vm.runInNewContext("("+control.toString()+")",scope),runRow=vm.runInNewContext("("+controlRow.toString()+")",scope);
  const edit={section,rowId:"fixture-row",field,before:"",after:"5"},identity={frameName:"fixture-frame",characterName:"Fixture",...(npc?{sheetMode:"npc"}:{})};
- return {probe:(mode,expected="")=>run(identity,edit,mode,expected,Date.now()+10000),rowProbe:(mode,action={action:"create",section,rowId:null,anchorField:null,anchorValue:null},id=identity)=>runRow(id,action,mode,Date.now()+10000),fieldProbe:(mode,patch={},expected="")=>run(identity,{...edit,...patch},mode,expected,Date.now()+10000),flag,unrelated,tabs,e,adjacent,add,otherAdd,del,marker,mainFlag,mainField};
+ return {probe:(mode,expected="")=>run(identity,edit,mode,expected,Date.now()+10000),rowProbe:(mode,action={action:"create",section,rowId:null,anchorField:null,anchorValue:null},id=identity)=>runRow(id,action,mode,Date.now()+10000),fieldProbe:(mode,patch={},expected="")=>run(identity,{...edit,...patch},mode,expected,Date.now()+10000),wireProbe:(wire,mode="prepare",expected="")=>run(identity,wire,mode,expected,Date.now()+10000),flag,unrelated,tabs,e,adjacent,add,otherAdd,del,marker,mainFlag,mainField};
 }
 test("center overlay is bypassed by verified interior point, never neighboring control",()=>{
  const f=fixture();const result=f.probe("point");
@@ -174,4 +174,14 @@ test("09E3A rejects hidden or unrelated gear and distinguishes scalar rejection 
  assert.equal(g.fieldProbe("prepare",patch).reason,"npc_open_edit_panel");assert.equal(g.mainFlag.checked,false);
  assert.equal(g.fieldProbe("prepare",{...patch,field:"npc_unsupported"}).reason,"npc_scalar_field_not_allowed:npc_unsupported");
  assert.equal(g.fieldProbe("prepare",{...patch,rowId:"bad"}).reason,"field_scope_invalid");
+});
+
+test("09E3B preserves explicit null scalar scope across JSON string injection and refuses corrupted scope",()=>{
+ const f=fixture({npc:true,npcMain:true,section:"npcaction",obstruction:"main"});
+ const edit={section:null,rowId:null,field:"npc_senses",before:"",after:"Percepção passiva 11"};
+ assert.equal(f.wireProbe(JSON.stringify({...edit,section:undefined,rowId:undefined})).reason,"field_scope_invalid");
+ assert.equal(f.wireProbe("{broken").reason,"field_payload_invalid");
+ assert.equal(f.mainFlag.checked,false);
+ assert.equal(f.wireProbe(JSON.stringify(edit)).status,"ready");assert.equal(f.mainFlag.checked,true);
+ assert.equal(f.wireProbe(JSON.stringify(edit),"point").status,"ready");
 });

@@ -36,6 +36,10 @@ function validRowCommand(c,now){
  // A successful observed value is NOT proof of durable persistence.
 function control(identity,edit,mode,expected,deadline){
  const fail=reason=>({status:"blocked",reason});
+ // Chrome script argument marshalling can distort nested nulls. Send the already
+ // validated typed edit as a JSON string, then restore exact nulls in the frame.
+ if(typeof edit==="string"){try{edit=JSON.parse(edit)}catch{return fail("field_payload_invalid")}}
+ if(!edit||typeof edit!=="object"||typeof edit.field!=="string")return fail("field_payload_invalid");
  if(Date.now()>=deadline||window.name!==identity.frameName||!identity.characterName)return fail("context");
  const visible=e=>e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility==="visible"&&getComputedStyle(e).display!=="none";
  const eligible=e=>!e.disabled&&!e.readOnly&&!e.multiple&&!e.closest("[inert]")&&(e.tagName==="TEXTAREA"||e.tagName==="SELECT"||["text","number","checkbox","radio","search","tel","email","url"].includes(e.type));
@@ -374,7 +378,7 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
   if(!identity.targetMatches(fresh.resolved,c.i)||i.frameId!==c.i.frameId||i.frameName!==c.i.frameName||i.characterName!==c.i.characterName||i.sheetMode!==c.i.sheetMode)throw Error("identity");
  }
  async function locate(c,e,mode,expected,deadline){
-  const out=await chromeApi.scripting.executeScript({target:{tabId:c.t.id,frameIds:[c.i.frameId]},func:control,args:[c.i,e,mode,expected,deadline]});
+  const out=await chromeApi.scripting.executeScript({target:{tabId:c.t.id,frameIds:[c.i.frameId]},func:control,args:[c.i,JSON.stringify(e),mode,expected,deadline]});
   return out.length===1&&out[0].frameId===c.i.frameId?out[0].result:{status:"blocked",reason:"frame"};
  }
  async function pointer(c,p){
