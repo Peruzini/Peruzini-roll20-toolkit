@@ -50,24 +50,38 @@ function controlJournal(raw,mode){
   const names=all(rows[0],".name").filter(e=>e.closest("[data-itemid]")===rows[0]&&e.textContent.trim()===a.characterName&&visible(e));
   if(names.length!==1)return fail("item_control_not_unique_or_hidden");
   // Record pending ownership before dispatch. Never issue a second open on timeout.
-  globalThis[key]={nonce:a.nonce,characterId:a.characterId,dialog:null};
+  globalThis[key]={nonce:a.nonce,characterId:a.characterId,dialog:null,closedSamples:0,readySamples:0,sheetDispatched:false};
   const clicked=click(names[0],{center:true});
   if(clicked!==true){delete globalThis[key];return {...fail("item_obstructed"),...(clicked?.diagnostic?{diagnostic:clicked.diagnostic}:{})}}
   return {state:"dispatched"};
  }
  if(!owned||owned.nonce!==a.nonce||owned.characterId!==a.characterId)return fail("ownership");
  if(mode==="wait_closed"){
-  if(dialogs.length===0&&owned.closing&&(!owned.dialog||!visible(owned.dialog))){delete globalThis[key];return {state:"closed"}}
-  return dialogs.some(d=>d!==owned.dialog)?fail("foreign_dialog"):{state:"waiting"};
+  if(!owned.closing)return fail("close_not_dispatched");
+  if(dialogs.some(d=>d!==owned.dialog))return fail("foreign_dialog");
+  if(dialogs.length===0&&(!owned.dialog||!visible(owned.dialog))){
+   owned.closedSamples=(owned.closedSamples||0)+1;
+   if(owned.closedSamples>=3){delete globalThis[key];return {state:"closed"}}
+  }else owned.closedSamples=0;
+  return {state:"waiting"};
  }
- if(dialogs.length===0)return mode==="claim"?{state:"waiting"}:fail("dialog_missing");
+ if(dialogs.length===0){
+  if(mode==="claim"||mode==="settle"||mode==="sheet"){
+   owned.readySamples=0;return {state:"waiting"};
+  }
+  return fail("dialog_missing");
+ }
  if(dialogs.length!==1||!matchesDialog(dialogs[0]))return fail("foreign_dialog");
  const d=dialogs[0];
  if(mode==="claim"){
   if(owned.dialog&&owned.dialog!==d)return fail("dialog_replaced");
-  owned.dialog=d;return {state:"claimed"};
+  owned.dialog=d;owned.readySamples=0;return {state:"claimed"};
  }
  if(owned.dialog!==d||owned.closing)return fail("dialog_replaced");
+ if(mode==="settle"){
+  owned.readySamples=(owned.readySamples||0)+1;
+  return {state:owned.readySamples>=3?"ready":"waiting"};
+ }
  if(mode==="verify")return {state:"ready"};
  if(mode==="sheet"){
   // Native tab variants: the marker may live on the button itself or
@@ -88,8 +102,9 @@ function controlJournal(raw,mode){
   if(tabs.length===0)return {state:"waiting"};
   if(tabs.length!==1)return fail("sheet_tab_ambiguous");
   if(tabs[0].getAttribute("aria-selected")==="true"||tabs[0].parentElement?.getAttribute("aria-selected")==="true")return {state:"active"};
+  if(owned.sheetDispatched)return {state:"dispatched"};
   if(click(tabs[0])!==true)return fail("sheet_tab_obstructed");
-  return {state:"dispatched"};
+  owned.sheetDispatched=true;return {state:"dispatched"};
  }
  if(mode==="close"){
   const buttons=all(d,".ui-dialog-titlebar-close").filter(e=>e.closest(".ui-dialog")===d&&visible(e)&&["A","BUTTON"].includes(e.tagName));
@@ -152,6 +167,7 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
    const first=await scan();if(first.resolved?.candidateCount!==0)throw Error("sheet_already_open");
    phase="open";attempted=true;if(await call("open",token)!=="dispatched")throw Error("open_unconfirmed");
    await poll(()=>call("claim",token),x=>x==="claimed");
+   phase="settle";await poll(()=>call("settle",token),x=>x==="ready");
    phase="sheet";
    const checkedScan=async()=>{const s=await scan();if(s.resolved?.candidateCount>1||(s.resolved?.identity&&!correct(s)))throw Error("identity_mismatch");return s;};
    // Roll20 can reopen directly on the last-used Character Sheet tab.
@@ -168,7 +184,8 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
    }
    if(!ready&&!dispatched)throw Error("sheet_tab_absent");
    if(!ready)await poll(checkedScan,correct);
-   return assertSheet(token);
+   phase="settle";await poll(()=>call("settle",token),x=>x==="ready");
+   phase="sheet";return assertSheet(token);
   };
   const read=async token=>{
    phase="read";const t=await requireLive(),s=await assertSheet(token);
@@ -180,7 +197,9 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
    phase="close";await assertSheet(token);
    if(await call("close",token)!=="dispatched")throw Error("close_unconfirmed");
    await poll(()=>call("wait_closed",token),x=>x==="closed");
-   const s=await scan();if(s.resolved?.candidateCount!==0)throw Error("close_identity_mismatch");
+   // Wait for the iframe identity to disappear as well as the dialog.
+   await poll(async()=>{const s=await scan();if(s.resolved?.identity&&!correct(s))throw Error("close_identity_mismatch");return s},s=>s.resolved?.candidateCount===0);
+   mark("close_settled");await sleep(500);if(await call("idle",token)!=="ready")throw Error("close_not_stable");
   };
   try{
    if(!member||!validId(grant?.grantId))throw Error("target_not_approved");
