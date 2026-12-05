@@ -37,3 +37,15 @@ jobs:
           node-version: '22'
       - run: for file in extension/*.js; do node --check "$file" || exit 1; done
       - run: node --test tests/*.test.cjs
+
+      - name: Build approved extension package
+        run: |
+          set -euo pipefail
+          node tools/build-sites-toolkit.cjs https://peruzini-roll20.hialler.chatgpt.site "$RUNNER_TEMP/Peruzini-Roll20-Toolkit-0.13.15"
+          node -e 'const m=require(process.argv[1]); if(m.version!=="0.13.15")process.exit(1)' "$RUNNER_TEMP/Peruzini-Roll20-Toolkit-0.13.15/manifest.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Peruzini-Roll20-Toolkit-0.13.15
+          path: ${{ runner.temp }}/Peruzini-Roll20-Toolkit-0.13.15/
+          if-no-files-found: error
+          retention-days: 14
