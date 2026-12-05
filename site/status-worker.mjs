@@ -71,6 +71,12 @@ const writeTools = [
     annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true},
   },
 ];
+const acknowledgeTool = {
+  name:'confirmar_consumo_resultado',
+  description:'Libera somente um resultado concluído já recebido. Use requestId e receipt retornados pela coleta, depois de registrar as informações necessárias. Irreversível para o payload; mantém comprovante compacto e deduplicação. Não confirma persistência da ficha.',
+  inputSchema:{type:'object',properties:{requestId:{type:'string',format:'uuid'},receipt:{type:'string',pattern:'^[0-9a-f]{64}$'}},required:['requestId','receipt'],additionalProperties:false},
+  annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true},
+};
 const deviceOwner = 'owner';
 
 function ownerForRequest(request, env) {
@@ -111,18 +117,19 @@ async function handleMcp(request, env) {
     case 'server/discover':
       return result({ supportedVersions: [protocolVersion], capabilities: { tools: {} } });
     case 'tools/list':
-      return result({ tools: [tool, ...commandTools, ...writeTools] });
+      return result({ tools: [tool, ...commandTools, ...writeTools, acknowledgeTool] });
     case 'tools/call': {
       const name = message.params?.name;
-      if ([...commandTools,...writeTools].some(t=>t.name===name)) {
-        const args=message.params.arguments, keys=name==='solicitar_leitura_ficha'?['campaignId','characterId']:name==='editar_campos_ficha'?['campaignId','characterId','edits']:name==='gerenciar_linhas_ficha'?['campaignId','characterId','rowAction']:Object.hasOwn(args??{},'waitMs')?['requestId','waitMs']:['requestId'];
+      if ([...commandTools,...writeTools,acknowledgeTool].some(t=>t.name===name)) {
+        const args=message.params.arguments, keys=name==='confirmar_consumo_resultado'?['requestId','receipt']:name==='solicitar_leitura_ficha'?['campaignId','characterId']:name==='editar_campos_ficha'?['campaignId','characterId','edits']:name==='gerenciar_linhas_ficha'?['campaignId','characterId','rowAction']:Object.hasOwn(args??{},'waitMs')?['requestId','waitMs']:['requestId'];
         if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==keys.length||keys.some(k=>k==='waitMs'?(!Number.isSafeInteger(args[k])||args[k]<0||args[k]>8000):k==='edits'?!Array.isArray(args[k]):k==='rowAction'?(!args[k]||typeof args[k]!=='object'||Array.isArray(args[k])):typeof args[k]!=='string'))return error(-32602,'Argumentos inválidos');
         const owner=ownerForRequest(request,env);
         if(!owner)return result({isError:true,content:[{type:'text',text:'Acesso reservado ao proprietário autenticado.'}]});
         try{
           const channel=createCommandChannel({store:createD1Store(env.DB)});
           let response;
-          if(name==='solicitar_leitura_ficha')response=await channel.enqueue(owner,args);
+          if(name==='confirmar_consumo_resultado')response=await channel.acknowledge(owner,args.requestId,args.receipt);
+           else if(name==='solicitar_leitura_ficha')response=await channel.enqueue(owner,args);
           else if(name==='editar_campos_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},args.edits);
           else if(name==='gerenciar_linhas_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},null,args.rowAction);
           else {
@@ -135,7 +142,7 @@ async function handleMcp(request, env) {
           }
           return result({content:[{type:'text',text:JSON.stringify(response)}],structuredContent:response});
         }catch(e){
-          const reason=['device_offline','command_busy','queue_capacity','invalid_target','invalid_request_id','invalid_edits'].includes(e.code)?e.code:'service_unavailable';
+          const reason=['device_offline','command_busy','queue_capacity','invalid_target','invalid_request_id','invalid_edits','invalid_receipt','result_changed'].includes(e.code)?e.code:'service_unavailable';
           return result({isError:true,content:[{type:'text',text:reason}],structuredContent:{status:'error',reason}});
         }
       }

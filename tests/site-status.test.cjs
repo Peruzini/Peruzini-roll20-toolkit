@@ -39,9 +39,9 @@ test('discovers the protocol and exposes read-only tools and generic field editi
   assert.deepEqual(discovery.supportedVersions, ['2026-07-28']);
   assert.deepEqual(discovery.capabilities, { tools: {} });
   const { result: { tools } } = await call('tools/list');
-  assert.deepEqual(tools.map(({ name }) => name), ['status_conexao','solicitar_leitura_ficha','obter_leitura_ficha','editar_campos_ficha','gerenciar_linhas_ficha','obter_resultado_escrita']);
-  assert.deepEqual(tools.filter(t=>t.annotations.readOnlyHint===false).map(t=>t.name),['editar_campos_ficha','gerenciar_linhas_ficha']);
-  assert.deepEqual(tools.filter(t=>t.annotations.destructiveHint===true).map(t=>t.name),['editar_campos_ficha','gerenciar_linhas_ficha']);
+  assert.deepEqual(tools.map(({ name }) => name), ['status_conexao','solicitar_leitura_ficha','obter_leitura_ficha','editar_campos_ficha','gerenciar_linhas_ficha','obter_resultado_escrita','confirmar_consumo_resultado']);
+  assert.deepEqual(tools.filter(t=>t.annotations.readOnlyHint===false).map(t=>t.name),['editar_campos_ficha','gerenciar_linhas_ficha','confirmar_consumo_resultado']);
+  assert.deepEqual(tools.filter(t=>t.annotations.destructiveHint===true).map(t=>t.name),['editar_campos_ficha','gerenciar_linhas_ficha','confirmar_consumo_resultado']);
 });
 
 test('checks durable status without claiming a Chrome connection', async (t) => {
@@ -128,9 +128,16 @@ test('FIFO claims each command once, rejects wrong target and preserves owner-on
  assert.equal((await post(env,'command-result',{deviceId,result},auth)).status,200);
  assert.equal((await collect({})).result.isError,true);
  assert.deepEqual((await collect()).result.structuredContent.result,result);
- assert.deepEqual((await collect()).result.structuredContent.result,result);
+ const received=(await collect()).result.structuredContent;
+ assert.deepEqual(received.result,result);
+ const acknowledge=(receipt,headers=identity)=>call('tools/call',{name:'confirmar_consumo_resultado',arguments:{requestId:queued.requestId,receipt}},env,headers);
+ assert.equal((await acknowledge(received.receipt,{})).result.isError,true);
+ assert.equal((await acknowledge('a'.repeat(64))).result.structuredContent.reason,'invalid_receipt');
+ assert.equal((await acknowledge(received.receipt)).result.structuredContent.status,'acknowledged');
+ assert.equal((await collect()).result.structuredContent.status,'acknowledged');
+ assert.equal((await post(env,'command-result',{deviceId,result},auth)).status,200);
  const next=(await (await post(env,'command-poll',{deviceId},auth)).json()).command;assert.equal(next.requestId,second.requestId);
- const state=(await call('tools/call',{name:'status_conexao'},env)).result.structuredContent;assert.equal(state.fila.claimed,1);assert.equal(state.fila.retained,1);assert.equal(state.fila.consumer,'active');assert.ok(state.fila.lastResult);
+ const state=(await call('tools/call',{name:'status_conexao'},env)).result.structuredContent;assert.equal(state.fila.claimed,1);assert.equal(state.fila.retained,0);assert.equal(state.fila.acknowledged,1);assert.equal(state.fila.consumer,'active');assert.ok(state.fila.lastResult);
 });
 
 test('generic native field edits require exact target, expected values and durable collection', async t=>{

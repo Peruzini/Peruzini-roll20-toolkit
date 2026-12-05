@@ -1,7 +1,7 @@
 // Durable FIFO per authenticated device. Exactly one in-flight mutation; no re-delivery of claimed commands.
 // Results are repeat-readable for a bounded retention period; expiry is an explicit terminal outcome.
 import { validEdits, validRowAction } from './edit-contract.mjs';
-const VERSION="r20-bridge-1",TTL=60000,RESULT_TTL=30*60000,MAX_BYTES=128*1024,MAX_RECORDS=128,MAX_PENDING=4,MAX_STATE_BYTES=1500000,RESULT_RESERVE=MAX_BYTES+8192;
+const VERSION="r20-bridge-1",TTL=60000,RESULT_TTL=30*60000,MAX_BYTES=128*1024,MAX_RECORDS=128,MAX_PENDING=4,MAX_STATE_BYTES=1500000,READ_RESERVE=MAX_BYTES+8192,SMALL_RESERVE=8192;
 const id=x=>typeof x==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(x);
 const uuid=x=>typeof x==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(x);
 const object=x=>!!x&&typeof x==="object"&&!Array.isArray(x);
@@ -12,7 +12,11 @@ const fail=code=>Object.assign(Error(code),{code});
 const hash=async x=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(x))),b=>b.toString(16).padStart(2,"0")).join("");
 const writeType=t=>["edit_sheet_fields","manage_sheet_row","fill_backpack_weight"].includes(t);
 const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).byteLength;
-const terminal=c=>["completed","expired_unclaimed","expired_claimed"].includes(c.phase);
+const terminal=c=>["completed","acknowledged","expired_unclaimed","expired_claimed"].includes(c.phase);
+const reserveFor=c=>c.command.type==="manage_sheet_row"?SMALL_RESERVE:c.command.type==="edit_sheet_fields"&&Array.isArray(c.command.edits)?Math.min(READ_RESERVE,bytes(c.command.edits)+SMALL_RESERVE):READ_RESERVE;
+const reservedBytes=list=>list.filter(c=>!terminal(c)||c.phase==="expired_claimed").reduce((n,c)=>n+reserveFor(c),0);
+const receiptOk=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
+const ackSummary=c=>({status:"acknowledged",requestId:c.command.requestId,retainUntil:c.retainUntil,resultStatus:c.resultStatus,mutationPossible:c.mutationPossible});
 const records=s=>Array.isArray(s.commands)?s.commands:s.command?[s.command]:[];
 export function pruneCommand(s,now){
  const old=records(s),d=s.device;
@@ -37,7 +41,7 @@ function put(s,c){return withRecords(s,records(s).map(x=>x.command.requestId===c
 function diagnostic(s,now){
  const list=records(s),d=s.device;
  return {queued:list.filter(c=>c.phase==="queued").length,claimed:list.filter(c=>c.phase==="claimed").length,
-  retained:list.filter(terminal).length,capacity:MAX_RECORDS,storageBytes:bytes(s),storageLimitBytes:MAX_STATE_BYTES,
+  retained:list.filter(c=>terminal(c)&&c.phase!=="acknowledged").length,acknowledged:list.filter(c=>c.phase==="acknowledged").length,capacity:MAX_RECORDS,storageBytes:bytes(s),storageLimitBytes:MAX_STATE_BYTES,reservedBytes:reservedBytes(list),availableBytes:Math.max(0,MAX_STATE_BYTES-bytes(s)-reservedBytes(list)),
   lastPoll:Number.isSafeInteger(d?.lastPoll)?new Date(d.lastPoll).toISOString():null,
   lastClaim:Number.isSafeInteger(d?.lastClaim)?new Date(d.lastClaim).toISOString():null,
   lastResult:Number.isSafeInteger(d?.lastResult)?new Date(d.lastResult).toISOString():null,
@@ -56,12 +60,12 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
    const requestId=makeId();if(!uuid(requestId))throw fail("invalid_request_id");
    return tx(owner,(s,now)=>{
     const d=s.device;if(!d||d.expiresAt<=now||!Number.isSafeInteger(d.lastSeen)||d.lastSeen>now||now-d.lastSeen>90000)throw fail("device_offline");
-    const list=records(s);if(list.length>=MAX_RECORDS)throw fail("queue_capacity");
+    const list=records(s);if(list.filter(c=>c.phase!=="acknowledged").length>=MAX_RECORDS)throw fail("queue_capacity");
     if(list.filter(c=>!terminal(c)).length>=MAX_PENDING)throw fail("command_busy");
     if(list.some(c=>c.command.requestId===requestId))throw fail("invalid_request_id");
     const command={version:VERSION,requestId,type:rowAction!==null?"manage_sheet_row":edits===null?"read_open_sheet":"edit_sheet_fields",target,...(edits===null?{}:{edits}),...(rowAction===null?{}:{rowAction}),issuedAt:now,expiresAt:now+(edits===null&&rowAction===null?TTL:120000)};
     const next=withRecords(s,[...list,{phase:"queued",deviceId:d.id,command}]);
-    const reserved=records(next).filter(c=>!terminal(c)||c.phase==="expired_claimed").length*RESULT_RESERVE;
+    const reserved=reservedBytes(records(next));
     if(bytes(next)+reserved>MAX_STATE_BYTES)throw fail("queue_capacity");
     return {state:next,result:{status:"queued",requestId,expiresAt:command.expiresAt,position:list.filter(c=>!terminal(c)).length+1}};
    });
@@ -78,8 +82,11 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
   },
   async submit(owner,deviceId,token,result){
    const a=await authenticate(deviceId,token);
+   if(bytes(result??null)>MAX_BYTES+4096)throw fail("invalid_result");
+   const digest=await hash(JSON.stringify(result??null));
    return tx(owner,(s,now)=>{guard(s,now,a);const c=records(s).find(c=>c.command.requestId===result?.requestId);
     if(c?.phase==="completed"){if(JSON.stringify(c.result)===JSON.stringify(result))return {state:s,result:{accepted:true,duplicate:true}};throw fail("invalid_result");}
+    if(c?.phase==="acknowledged"){if(c.resultDigest===digest)return {state:s,result:{accepted:true,duplicate:true}};throw fail("invalid_result");}
     if(!c||!["claimed","expired_claimed"].includes(c.phase))throw fail("command_unavailable");
     const cmd=c.command;
     if(!exact(result,["version","requestId","status","target","data","error"])||result.version!==VERSION||result.requestId!==cmd.requestId||!same(result.target,cmd.target)||!["ok","unavailable","identity_mismatch","ambiguous","error"].includes(result.status))throw fail("invalid_result");
@@ -96,13 +103,40 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
     return {state:put({...s,device:{...s.device,lastResult:now}},{...c,phase:"completed",result,finishedAt:now,retainUntil:now+RESULT_TTL}),result:{accepted:true}};
    });
   },
-  collect(owner,requestId,expectedType="read_open_sheet"){
+  async collect(owner,requestId,expectedType="read_open_sheet"){
    if(!uuid(requestId))throw fail("invalid_request_id");
-   return tx(owner,(s)=>{const c=records(s).find(c=>c.command.requestId===requestId);
+   const value=await tx(owner,(s)=>{const c=records(s).find(c=>c.command.requestId===requestId);
     if(!c||(expectedType==="write"?!writeType(c.command.type):c.command.type!==expectedType))return {state:s,result:{status:"not_available",requestId}};
     if(c.phase==="completed")return {state:s,result:{status:"completed",requestId,result:c.result,retainUntil:c.retainUntil}};
+    if(c.phase==="acknowledged")return {state:s,result:ackSummary(c)};
     if(terminal(c))return {state:s,result:{status:c.phase,requestId,expiresAt:c.command.expiresAt,retainUntil:c.retainUntil,mutationPossible:c.phase==="expired_claimed"&&writeType(c.command.type)}};
     return {state:s,result:{status:c.phase,requestId,expiresAt:c.command.expiresAt}};
+   });
+   return value.status==="completed"?{...value,receipt:await hash(JSON.stringify(value.result))}:value;
+  },
+  async acknowledge(owner,requestId,receipt){
+   if(!uuid(requestId))throw fail("invalid_request_id");
+   if(!receiptOk(receipt))throw fail("invalid_receipt");
+   const snapshot=await tx(owner,s=>({state:s,result:records(s).find(c=>c.command.requestId===requestId)??null}));
+   if(!snapshot)return {status:"not_available",requestId};
+   if(snapshot.phase==="acknowledged"){
+    if(snapshot.resultDigest!==receipt)throw fail("invalid_receipt");
+    return ackSummary(snapshot);
+   }
+   if(snapshot.phase!=="completed")return {status:"not_completed",requestId,phase:snapshot.phase};
+   const serialized=JSON.stringify(snapshot.result);
+   if(await hash(serialized)!==receipt)throw fail("invalid_receipt");
+   return tx(owner,s=>{
+    const c=records(s).find(x=>x.command.requestId===requestId);
+    if(!c)return {state:s,result:{status:"not_available",requestId}};
+    if(c.phase==="acknowledged"){
+     if(c.resultDigest!==receipt)throw fail("invalid_receipt");
+     return {state:s,result:ackSummary(c)};
+    }
+    if(c.phase!=="completed"||JSON.stringify(c.result)!==serialized)throw fail("result_changed");
+    const {version,type,target,expiresAt}=c.command;
+    const compact={phase:"acknowledged",deviceId:c.deviceId,command:{version,requestId,type,target,expiresAt},retainUntil:c.retainUntil,finishedAt:c.finishedAt,resultDigest:receipt,resultStatus:c.result.status,mutationPossible:writeType(type)&&c.result.status!=="ok"};
+    return {state:put(s,compact),result:ackSummary(compact)};
    });
   },
   status(owner){return tx(owner,(s,now)=>({state:s,result:diagnostic(s,now)}));}

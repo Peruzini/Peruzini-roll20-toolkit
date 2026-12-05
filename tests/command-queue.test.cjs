@@ -40,3 +40,50 @@ test("bounded FIFO does not let retained result block next command",async()=>{
  const summary=await c.status("owner");assert.equal(summary.retained,4);assert.equal(summary.claimed,0);assert.equal(summary.queued,0);
  assert.equal((await c.enqueue("owner",target)).status,"queued");
 });
+
+test("explicit receipt reclaims payload, keeps duplicate submission safe and is idempotent",async()=>{
+ const {channel:c,advance,state}=await setup();
+ const q=await c.enqueue("owner",target),{command}=await c.poll("owner",deviceId,token);
+ const result={version:command.version,requestId:q.requestId,target,status:"ok",error:null,data:{schemaVersion:"0.3.0",identity:target,coverage:{status:"partial"},sections:{bio:"x".repeat(120000)},repeated:{}}};
+ assert.equal((await c.acknowledge("owner",q.requestId,"a".repeat(64))).status,"not_completed");
+ await c.submit("owner",deviceId,token,result);
+ const read=await c.collect("owner",q.requestId);
+ assert.deepEqual(read.result,result);assert.match(read.receipt,/^[a-f0-9]{64}$/);
+ assert.deepEqual(await c.collect("owner",q.requestId),read);
+ await assert.rejects(()=>c.acknowledge("owner",q.requestId,"a".repeat(64)),e=>e.code==="invalid_receipt");
+ const before=(await c.status("owner")).storageBytes;
+ const ack=await c.acknowledge("owner",q.requestId,read.receipt);
+ assert.equal(ack.status,"acknowledged");assert.ok(before-(await c.status("owner")).storageBytes>119000);
+ assert.equal(state().commands[0].result,undefined);
+ assert.deepEqual(await c.collect("owner",q.requestId),ack);
+ assert.deepEqual(await c.acknowledge("owner",q.requestId,read.receipt),ack);
+ assert.equal((await c.submit("owner",deviceId,token,result)).duplicate,true);
+ await assert.rejects(()=>c.submit("owner",deviceId,token,{...result,error:"changed"}),e=>e.code==="invalid_result");
+ assert.equal((await c.poll("owner",deviceId,token)).command,null);
+ advance(30*60000+1);assert.equal((await c.collect("owner",q.requestId)).status,"not_available");
+});
+test("small commands fit when full snapshot reserve cannot; acknowledgement restores capacity",async()=>{
+ const {channel:c}=await setup();
+ let first;
+ for(let i=0;i<11;i++){
+  const q=await c.enqueue("owner",target),{command}=await c.poll("owner",deviceId,token);
+  const result={version:command.version,requestId:q.requestId,target,status:"ok",error:null,data:{schemaVersion:"0.3.0",identity:target,coverage:{status:"partial"},sections:{bio:"x".repeat(123000)},repeated:{}}};
+  await c.submit("owner",deviceId,token,result);
+  if(!first)first=await c.collect("owner",q.requestId);
+ }
+ await assert.rejects(()=>c.enqueue("owner",target),e=>e.code==="queue_capacity");
+ const row={action:"create",section:"spell-2",rowId:null,anchorField:null,anchorValue:null};
+ await c.enqueue("owner",target,null,row);
+ assert.equal((await c.status("owner")).reservedBytes,8192);
+ await c.enqueue("owner",target,edits);
+ assert.ok((await c.status("owner")).reservedBytes<20000);
+ await c.acknowledge("owner",first.requestId,first.receipt);
+ assert.equal((await c.enqueue("owner",target)).status,"queued");
+});
+test("uncertain expired mutation cannot be acknowledged as a completed result",async()=>{
+ const {channel:c,advance}=await setup();
+ const q=await c.enqueue("owner",target,edits);
+ await c.poll("owner",deviceId,token);advance(120000);
+ assert.equal((await c.acknowledge("owner",q.requestId,"a".repeat(64))).status,"not_completed");
+ assert.equal((await c.collect("owner",q.requestId,"write")).mutationPossible,true);
+});
