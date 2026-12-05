@@ -1,19 +1,20 @@
 "use strict";
 // Loaded by the packaged service worker; never by a Roll20 content script.
-importScripts("bridge-config.js","bridge-client.js","bridge-agent.js","bridge-pump.js","identity.js","exporter.js","panel-reader.js","read-selection.js","bridge-read.js","general-write.js");
+importScripts("bridge-config.js","bridge-client.js","bridge-agent.js","bridge-pump.js","identity.js","exporter.js","panel-reader.js","read-selection.js","bridge-read.js","general-write.js","batch-contract.js","batch-write.js");
 const BRIDGE_ORIGIN=globalThis.PeruziniBridgeOrigin;
 const bridgeClient=PeruziniBridgeClient.createClient({origin:BRIDGE_ORIGIN,credentials:"include"});
 const READ_KEY="peruziniRemoteReadEnabled";
 const enabled=async()=>(await chrome.storage.local.get(READ_KEY))[READ_KEY]===true;
 const readCommand=PeruziniBridgeRead.createReader({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity,enabled});
 const writeCommand=PeruziniGeneralWrite.createWriter({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity,enabled});
+const batchCommand=PeruziniBatchWrite.createBatchWriter({writer:writeCommand,readCommand});
 const pump=PeruziniBridgePump.createPump({
  chromeApi:chrome,client:bridgeClient,enabled,
  credentialCurrent:async p=>{
   const live=(await chrome.storage.local.get(PeruziniBridgeAgent.STORAGE_KEY))[PeruziniBridgeAgent.STORAGE_KEY];
   return live?.deviceId===p.deviceId&&live.token===p.token&&live.expiresAt>Date.now()&&await permission();
  },
- execute:command=>["edit_sheet_fields","manage_sheet_row"].includes(command.type)?writeCommand.execute(command):readCommand(command)
+ execute:command=>command.type==="create_sheet_rows"?batchCommand(command):["edit_sheet_fields","manage_sheet_row"].includes(command.type)?writeCommand.execute(command):readCommand(command)
 });
 const bridgeAgent=PeruziniBridgeAgent.createAgent({chromeApi:chrome,client:bridgeClient,getConsumerStatus:()=>pump.status(),onHeartbeat:credential=>{pump.start(credential);}});
 const permission=()=>chrome.permissions.contains({origins:[BRIDGE_ORIGIN+"/*"]});

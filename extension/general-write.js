@@ -357,12 +357,13 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
    const grant={sessionId:crypto.randomUUID(),target:{campaignId:c.i.campaignId,characterId:c.i.characterId},tabId:c.t.id,windowId:c.t.windowId,url:c.t.url,frameName:c.i.frameName,characterName:c.i.characterName};
    await store.set({[KEY]:grant});return {state:"write_enabled",characterName:c.i.characterName};
   }),
-  execute:cmd=>serial(async()=>{
+  sessionMarker:async target=>{const g=(await store.get(KEY))[KEY];return g&&match(g.target,target)?g.sessionId:null;},
+  execute:(cmd,internal=null)=>serial(async()=>{
    const rowMode=cmd.type==="manage_sheet_row";
    if(!(rowMode?validRowCommand(cmd,clock()):validCommand(cmd,clock())))throw Error("invalid_command");
    const base={version:VERSION,requestId:cmd.requestId,target:cmd.target};
    const reject=error=>({...base,status:"error",data:null,error});
-   const g=(await store.get(KEY))[KEY];if(!g||!match(g.target,cmd.target))return reject("write_session_missing");
+   const g=(await store.get(KEY))[KEY];if(!g||!match(g.target,cmd.target)||(internal?.session&&g.sessionId!==internal.session))return reject("write_session_missing");
    let dbg=null,attempted=false,phase="context";const results=[];
    lastDiagnostic=null;
    const remember=(index,p)=>{
@@ -381,6 +382,7 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
     phase="preflight";
     if(rowMode){
      const p=await rowLocate("prepare");if(p?.status!=="ready")return reject("preflight:"+ (p?.reason||"row_unavailable"));
+     if(internal?.expectedIds&&!same(p.ids,internal.expectedIds))return reject("batch_row_set_changed");
      const q=await rowLocate("point");if(q?.status!=="ready")return reject("preflight:"+(q?.reason||"row_pointer_failed"));
      await pointer(c,q.point);
     }
@@ -406,6 +408,7 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
     if(rowMode){
      await verify(c,cmd.expiresAt,g);
      phase="row_pointer";const p=await rowLocate("point");if(p?.status!=="ready")return reject(p?.reason||"row_pointer_failed");
+     if(internal?.expectedIds&&!same(p.ids,internal.expectedIds))return reject("batch_row_set_changed");
      const mapped=await pointer(c,p.point);
      const f=await rowLocate("point");if(f?.status!=="ready"||!same(f.ids,p.ids)||!same(f.point,p.point))return reject("row_context_changed");
      const mappedAgain=await pointer(c,f.point);if(!same(mapped,mappedAgain))return reject("row_pointer_moved");

@@ -2,6 +2,7 @@
 // Results are repeat-readable for a bounded retention period; expiry is an explicit terminal outcome.
 import { validEdits, validRowAction } from './edit-contract.mjs';
 import { validSelection, validSelectedData } from './read-selection.mjs';
+import { validBatch, validBatchResult } from './batch-contract.mjs';
 const VERSION="r20-bridge-1",TTL=60000,RESULT_TTL=30*60000,MAX_BYTES=128*1024,MAX_RECORDS=128,MAX_PENDING=4,MAX_STATE_BYTES=1500000,READ_RESERVE=MAX_BYTES+8192,SMALL_RESERVE=8192;
 const id=x=>typeof x==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(x);
 const uuid=x=>typeof x==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(x);
@@ -11,10 +12,10 @@ const targetOk=t=>exact(t,["campaignId","characterId"])&&id(t.campaignId)&&id(t.
 const same=(a,b)=>targetOk(a)&&targetOk(b)&&a.campaignId===b.campaignId&&a.characterId===b.characterId;
 const fail=code=>Object.assign(Error(code),{code});
 const hash=async x=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(x))),b=>b.toString(16).padStart(2,"0")).join("");
-const writeType=t=>["edit_sheet_fields","manage_sheet_row","fill_backpack_weight"].includes(t);
+const writeType=t=>["edit_sheet_fields","manage_sheet_row","fill_backpack_weight","create_sheet_rows"].includes(t);
 const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).byteLength;
 const terminal=c=>["completed","acknowledged","expired_unclaimed","expired_claimed"].includes(c.phase);
-const reserveFor=c=>c.command.type==="manage_sheet_row"?SMALL_RESERVE:c.command.type==="edit_sheet_fields"&&Array.isArray(c.command.edits)?Math.min(READ_RESERVE,bytes(c.command.edits)+SMALL_RESERVE):READ_RESERVE;
+const reserveFor=c=>["manage_sheet_row","create_sheet_rows"].includes(c.command.type)?SMALL_RESERVE:c.command.type==="edit_sheet_fields"&&Array.isArray(c.command.edits)?Math.min(READ_RESERVE,bytes(c.command.edits)+SMALL_RESERVE):READ_RESERVE;
 const reservedBytes=list=>list.filter(c=>!terminal(c)||c.phase==="expired_claimed").reduce((n,c)=>n+reserveFor(c),0);
 const receiptOk=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
 const ackSummary=c=>({status:"acknowledged",requestId:c.command.requestId,retainUntil:c.retainUntil,resultStatus:c.resultStatus,mutationPossible:c.mutationPossible});
@@ -55,7 +56,8 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
  const authenticate=async (deviceId,token)=>{if(!uuid(deviceId)||typeof token!=="string"||! /^[0-9a-f]{64}$/.test(token))throw fail("unauthorized");return {deviceId,tokenHash:await hash(token)};};
  const guard=(s,now,a)=>{const d=s.device;if(!d||d.id!==a.deviceId||d.tokenHash!==a.tokenHash||d.expiresAt<=now)throw fail("unauthorized");};
  return {
-  enqueue(owner,target,edits=null,rowAction=null,selection=null){
+  enqueue(owner,target,edits=null,rowAction=null,selection=null,rows=null){
+   if(rows!==null&&(!validBatch(rows)||edits!==null||rowAction!==null||selection!==null))throw fail("invalid_batch");
    if(selection!==null&&(!validSelection(selection)||edits!==null||rowAction!==null))throw fail("invalid_selection");
    if(!targetOk(target))throw fail("invalid_target");
    if(edits!==null&&!validEdits(edits)||rowAction!==null&&(!validRowAction(rowAction)||edits!==null))throw fail("invalid_edits");
@@ -65,7 +67,7 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
     const list=records(s);if(list.filter(c=>c.phase!=="acknowledged").length>=MAX_RECORDS)throw fail("queue_capacity");
     if(list.filter(c=>!terminal(c)).length>=MAX_PENDING)throw fail("command_busy");
     if(list.some(c=>c.command.requestId===requestId))throw fail("invalid_request_id");
-    const command={version:VERSION,requestId,type:rowAction!==null?"manage_sheet_row":edits===null?"read_open_sheet":"edit_sheet_fields",target,...(edits===null?{}:{edits}),...(rowAction===null?{}:{rowAction}),...(selection===null?{}:{selection}),issuedAt:now,expiresAt:now+(edits===null&&rowAction===null?TTL:120000)};
+    const command={version:VERSION,requestId,type:rows!==null?"create_sheet_rows":rowAction!==null?"manage_sheet_row":edits===null?"read_open_sheet":"edit_sheet_fields",target,...(edits===null?{}:{edits}),...(rowAction===null?{}:{rowAction}),...(selection===null?{}:{selection}),...(rows===null?{}:{rows}),issuedAt:now,expiresAt:now+(edits===null&&rowAction===null&&rows===null?TTL:120000)};
     const next=withRecords(s,[...list,{phase:"queued",deviceId:d.id,command}]);
     const reserved=reservedBytes(records(next));
     if(bytes(next)+reserved>MAX_STATE_BYTES)throw fail("queue_capacity");
@@ -94,7 +96,9 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
     if(!exact(result,["version","requestId","status","target","data","error"])||result.version!==VERSION||result.requestId!==cmd.requestId||!same(result.target,cmd.target)||!["ok","unavailable","identity_mismatch","ambiguous","error"].includes(result.status))throw fail("invalid_result");
     if(result.status==="ok"){
      const d=result.data;
-     if(cmd.type==="manage_sheet_row"){
+     if(cmd.type==="create_sheet_rows"){
+      if(result.error!==null||!validBatchResult(d,cmd.rows))throw fail("invalid_result");
+     }else if(cmd.type==="manage_sheet_row"){
       const a=cmd.rowAction;
       if(result.error!==null||!exact(d,["stage","persistenceConfirmed","action","section","rowId","beforeCount","afterCount"])||d.stage!=="native_row_change_observed"||d.persistenceConfirmed!==false||d.action!==a.action||d.section!==a.section||!id(d.rowId)||!Number.isSafeInteger(d.beforeCount)||!Number.isSafeInteger(d.afterCount)||d.beforeCount<0||d.afterCount<0||(a.action==="create"?d.afterCount!==d.beforeCount+1:d.rowId!==a.rowId||d.afterCount!==d.beforeCount-1))throw fail("invalid_result");
      }else if(cmd.type==="edit_sheet_fields"){
@@ -137,7 +141,7 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
     }
     if(c.phase!=="completed"||JSON.stringify(c.result)!==serialized)throw fail("result_changed");
     const {version,type,target,expiresAt}=c.command;
-    const compact={phase:"acknowledged",deviceId:c.deviceId,command:{version,requestId,type,target,expiresAt},retainUntil:c.retainUntil,finishedAt:c.finishedAt,resultDigest:receipt,resultStatus:c.result.status,mutationPossible:writeType(type)&&c.result.status!=="ok"};
+    const compact={phase:"acknowledged",deviceId:c.deviceId,command:{version,requestId,type,target,expiresAt},retainUntil:c.retainUntil,finishedAt:c.finishedAt,resultDigest:receipt,resultStatus:c.result.status,mutationPossible:writeType(type)&&(c.result.status!=="ok"||c.result.data?.mutationPossible===true)};
     return {state:put(s,compact),result:ackSummary(compact)};
    });
   },

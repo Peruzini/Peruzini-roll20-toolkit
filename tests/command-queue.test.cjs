@@ -87,3 +87,16 @@ test("uncertain expired mutation cannot be acknowledged as a completed result",a
  assert.equal((await c.acknowledge("owner",q.requestId,"a".repeat(64))).status,"not_completed");
  assert.equal((await c.collect("owner",q.requestId,"write")).mutationPossible,true);
 });
+
+test("batch result uses existing write collection, reserve and acknowledges uncertainty",async()=>{
+ const {channel:c}=await setup(),rows=[{section:"spell-2",fields:{spellname:"Aid"}},{section:"spell-2",fields:{spellname:"Silence"}}];
+ const q=await c.enqueue("owner",target,null,null,null,rows);
+ assert.equal((await c.status("owner")).reservedBytes,8192);
+ const {command}=await c.poll("owner",deviceId,token);assert.equal(command.type,"create_sheet_rows");assert.deepEqual(command.rows,rows);
+ const result={version:command.version,requestId:q.requestId,target,status:"ok",error:null,data:{stage:"native_batch_observed",persistenceConfirmed:false,outcome:"partial",mutationPossible:true,rows:[{index:0,section:"spell-2",rowId:"new-row",status:"uncertain",error:"fill:fill_failed"},{index:1,section:"spell-2",rowId:null,status:"not_attempted",error:null}]}};
+ await assert.rejects(()=>c.submit("owner",deviceId,token,{...result,data:{...result.data,mutationPossible:false}}),e=>e.code==="invalid_result");
+ assert.equal((await c.submit("owner",deviceId,token,result)).accepted,true);
+ const received=await c.collect("owner",q.requestId,"write");assert.deepEqual(received.result,result);
+ assert.equal((await c.acknowledge("owner",q.requestId,received.receipt)).mutationPossible,true);
+ assert.equal((await c.submit("owner",deviceId,token,result)).duplicate,true);
+});

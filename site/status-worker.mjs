@@ -1,5 +1,6 @@
 import { createCommandChannel } from './command-channel.mjs';
 import { scalarSections, repeatingGroups, validSelection } from './read-selection.mjs';
+import { anchors, validBatch } from './batch-contract.mjs';
 import { createCommandRoutes } from './command-routes.mjs';
 import { createPairing } from './pairing-core.mjs';
 import { createPairingRoutes } from './pairing-routes.mjs';
@@ -72,6 +73,12 @@ const writeTools = [
     annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true},
   },
 ];
+const batchTool={
+ name:'criar_registros_em_lote',
+ description:'Cria e preenche até 3 registros novos, sequencialmente, em ficha Classic com edição habilitada. Informe campos desejados e nome obrigatório da seção (spellname, itemname, atkname ou name). Nomes existentes são ignorados sem edição. Interrompe ao primeiro bloqueio ou incerteza; não repetir lote sem releitura. Colete com obter_resultado_escrita e examine outcome e status de cada registro.',
+ inputSchema:{type:'object',properties:{campaignId:campaignIdSchema,characterId:campaignIdSchema,rows:{type:'array',minItems:1,maxItems:3,items:{type:'object',properties:{section:{type:'string',enum:Object.keys(anchors)},fields:{type:'object',minProperties:1,maxProperties:20,additionalProperties:{type:['string','boolean']}}},required:['section','fields'],additionalProperties:false}}},required:['campaignId','characterId','rows'],additionalProperties:false},
+ annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false},
+};
 const acknowledgeTool = {
   name:'confirmar_consumo_resultado',
   description:'Libera somente um resultado concluído já recebido. Use requestId e receipt retornados pela coleta, depois de registrar as informações necessárias. Irreversível para o payload; mantém comprovante compacto e deduplicação. Não confirma persistência da ficha.',
@@ -118,18 +125,19 @@ async function handleMcp(request, env) {
     case 'server/discover':
       return result({ supportedVersions: [protocolVersion], capabilities: { tools: {} } });
     case 'tools/list':
-      return result({ tools: [tool, ...commandTools, ...writeTools, acknowledgeTool] });
+      return result({ tools: [tool, ...commandTools, ...writeTools, acknowledgeTool, batchTool] });
     case 'tools/call': {
       const name = message.params?.name;
-      if ([...commandTools,...writeTools,acknowledgeTool].some(t=>t.name===name)) {
-        const args=message.params.arguments, keys=name==='confirmar_consumo_resultado'?['requestId','receipt']:name==='solicitar_leitura_ficha'?(Object.hasOwn(args??{},'selection')?['campaignId','characterId','selection']:['campaignId','characterId']):name==='editar_campos_ficha'?['campaignId','characterId','edits']:name==='gerenciar_linhas_ficha'?['campaignId','characterId','rowAction']:Object.hasOwn(args??{},'waitMs')?['requestId','waitMs']:['requestId'];
-        if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==keys.length||keys.some(k=>k==='waitMs'?(!Number.isSafeInteger(args[k])||args[k]<0||args[k]>8000):k==='selection'?!validSelection(args[k]):k==='edits'?!Array.isArray(args[k]):k==='rowAction'?(!args[k]||typeof args[k]!=='object'||Array.isArray(args[k])):typeof args[k]!=='string'))return error(-32602,'Argumentos inválidos');
+      if ([...commandTools,...writeTools,acknowledgeTool,batchTool].some(t=>t.name===name)) {
+        const args=message.params.arguments, keys=name==='criar_registros_em_lote'?['campaignId','characterId','rows']:name==='confirmar_consumo_resultado'?['requestId','receipt']:name==='solicitar_leitura_ficha'?(Object.hasOwn(args??{},'selection')?['campaignId','characterId','selection']:['campaignId','characterId']):name==='editar_campos_ficha'?['campaignId','characterId','edits']:name==='gerenciar_linhas_ficha'?['campaignId','characterId','rowAction']:Object.hasOwn(args??{},'waitMs')?['requestId','waitMs']:['requestId'];
+        if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==keys.length||keys.some(k=>k==='waitMs'?(!Number.isSafeInteger(args[k])||args[k]<0||args[k]>8000):k==='rows'?!validBatch(args[k]):k==='selection'?!validSelection(args[k]):k==='edits'?!Array.isArray(args[k]):k==='rowAction'?(!args[k]||typeof args[k]!=='object'||Array.isArray(args[k])):typeof args[k]!=='string'))return error(-32602,'Argumentos inválidos');
         const owner=ownerForRequest(request,env);
         if(!owner)return result({isError:true,content:[{type:'text',text:'Acesso reservado ao proprietário autenticado.'}]});
         try{
           const channel=createCommandChannel({store:createD1Store(env.DB)});
           let response;
-          if(name==='confirmar_consumo_resultado')response=await channel.acknowledge(owner,args.requestId,args.receipt);
+          if(name==='criar_registros_em_lote')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},null,null,null,args.rows);
+          else if(name==='confirmar_consumo_resultado')response=await channel.acknowledge(owner,args.requestId,args.receipt);
            else if(name==='solicitar_leitura_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},null,null,args.selection??null);
           else if(name==='editar_campos_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},args.edits);
           else if(name==='gerenciar_linhas_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},null,args.rowAction);
@@ -143,7 +151,7 @@ async function handleMcp(request, env) {
           }
           return result({content:[{type:'text',text:JSON.stringify(response)}],structuredContent:response});
         }catch(e){
-          const reason=['device_offline','command_busy','queue_capacity','invalid_target','invalid_request_id','invalid_edits','invalid_receipt','result_changed','invalid_selection'].includes(e.code)?e.code:'service_unavailable';
+          const reason=['device_offline','command_busy','queue_capacity','invalid_target','invalid_request_id','invalid_edits','invalid_receipt','result_changed','invalid_selection','invalid_batch'].includes(e.code)?e.code:'service_unavailable';
           return result({isError:true,content:[{type:'text',text:reason}],structuredContent:{status:'error',reason}});
         }
       }
