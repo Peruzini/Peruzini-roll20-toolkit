@@ -59,7 +59,7 @@ test("09C full native writer flow for CA, HP, movement, six abilities, skills an
   if(func.name==="mapFramePoint")return [{frameId:0,result:{status:"ready",x:50,y:50}}];
   const [id,e,mode,expected,deadline]=args;
   return [{frameId:7,result:f.locate(e,mode,expected,id,deadline)}];
- }},debugger:{async attach(){attached=true},async sendCommand(_d,method,params){assert.ok(attached);if(method==="Input.insertText"){const el=f.doc.activeElement;assert.ok(el);el.value=params.text;inputs++}},async detach(){attached=false}}};
+ }},debugger:{async attach(){attached=true},async sendCommand(_d,method,params){assert.ok(attached);if(method==="Input.dispatchMouseEvent"&&params.type==="mouseReleased"){assert.equal(params.x,50);assert.equal(params.y,50);assert.ok(f.hit());f.hit().focus()}if(method==="Input.insertText"){const el=f.doc.activeElement;assert.ok(el);assert.equal(el,f.hit());el.value=params.text;inputs++}if(method==="Input.dispatchKeyEvent"&&params.type==="keyUp"&&params.key==="Tab")f.doc.activeElement?.blur()},async detach(){attached=false}}};
  const writer=createWriter({chromeApi,reader:{scan:async()=>({resolved:{identity:{...identity,sheetMode:scannedMode}}})},identity:{targetMatches:(r,t)=>r.identity.campaignId===t.campaignId&&r.identity.characterId===t.characterId},enabled:async()=>true});
  assert.equal((await writer.arm()).state,"write_enabled");
  const edits=Object.entries(desired).filter(([k,v])=>f.current(k)!==v).map(([k,v])=>edit(k,f.current(k),v));
