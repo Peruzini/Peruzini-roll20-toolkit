@@ -68,3 +68,58 @@ test("result rejects fabricated continuation after a stopped row",()=>{
  const rows=[spell("Aid"),spell("Silence")],d={stage:"native_batch_observed",persistenceConfirmed:false,outcome:"partial",mutationPossible:true,rows:[{index:0,section:"spell-2",rowId:null,status:"uncertain",error:"create_failed"},{index:1,section:"spell-2",rowId:"new",status:"filled",error:null}]};
  assert.equal(validBatchResult(d,rows),false);
 });
+
+test("explicit PT/EN aliases match accents and bilingual names without rewriting existing rows",async()=>{
+ for(const name of ["Auxílio","AUXILIO","Auxílio (Aid)","Aid (Auxílio)"]){
+  const s=setup({existing:[{rowId:"old",sourceSection:"spell-2",fields:{spellname:name,spelldescription:"Preserve"}}]});
+  const rows=[{...spell("Aid"),aliases:["Auxílio"]}],r=await s.execute(command(rows));
+  assert.equal(r.data.rows[0].status,"skipped_existing");assert.equal(r.data.rows[0].rowId,"old");
+  assert.equal(s.calls.filter(c=>c[0]==="manage_sheet_row"||c[0]==="edit_sheet_fields").length,0);
+  assert.equal(s.records[0].fields.spelldescription,"Preserve");
+ }
+ const rows=[{...spell("Aid"),aliases:["Auxílio"]},spell("Auxilio")];
+ assert.equal(validBatch(rows),false);
+ assert.equal(require("../extension/batch-contract.js").matchesName({...spell("Aid"),aliases:["Auxílio"]},"Aid (variant)"),false);
+});
+test("alias ambiguity blocks all following mutations",async()=>{
+ const s=setup({existing:[{rowId:"en",sourceSection:"spell-2",fields:{spellname:"Aid"}},{rowId:"pt",sourceSection:"spell-2",fields:{spellname:"Auxílio"}}]});
+ const rows=[{...spell("Aid"),aliases:["Auxílio"]},spell("Silence")],r=await s.execute(command(rows));
+ assert.deepEqual(r.data.rows.map(x=>x.status),["blocked","not_attempted"]);assert.equal(s.calls.filter(c=>c[0]==="manage_sheet_row").length,0);
+});
+test("recovers exact blank or named row without creating another",async()=>{
+ for(const name of ["","Aid","Auxílio"]){
+  const before={spellname:name,spellprepared:false,spelldescription:""};
+  const s=setup({existing:[{rowId:"partial",sourceSection:"spell-2",fields:{...before,unrequested:"keep"}}]});
+  const rows=[{...spell("Aid"),aliases:["Auxílio"],recovery:{rowId:"partial",before}}],r=await s.execute(command(rows));
+  assert.ok(validBatch(rows));assert.equal(r.data.rows[0].status,"recovered");assert.equal(r.data.rows[0].rowId,"partial");assert.ok(validBatchResult(r.data,rows));
+  assert.equal(s.calls.filter(c=>c[0]==="manage_sheet_row").length,0);
+  assert.equal(s.records.length,1);assert.equal(s.records[0].fields.spellname,"Aid");assert.equal(s.records[0].fields.spelldescription,"Fixture");assert.equal(s.records[0].fields.unrequested,"keep");
+ }
+});
+test("recovery refuses stale field values, unrelated anchors and duplicate destination",async()=>{
+ const before={spellname:"",spellprepared:false,spelldescription:""};
+ const rows=[{...spell("Aid"),aliases:["Auxílio"],recovery:{rowId:"partial",before}}];
+ for(const existing of [
+  [{rowId:"partial",sourceSection:"spell-2",fields:{...before,spelldescription:"changed"}}],
+  [{rowId:"partial",sourceSection:"spell-2",fields:{...before,spellname:"Silence"}}],
+  [{rowId:"partial",sourceSection:"spell-2",fields:before},{rowId:"other",sourceSection:"spell-2",fields:{spellname:"Auxílio"}}],
+  []
+ ]){
+  const s=setup({existing}),r=await s.execute(command(rows));
+  assert.equal(r.data.rows[0].status,"blocked");assert.ok(validBatchResult(r.data,rows));
+  assert.equal(s.calls.filter(c=>c[0]==="manage_sheet_row"||c[0]==="edit_sheet_fields").length,0);
+ }
+ assert.equal(validBatch([{...rows[0],recovery:{rowId:"partial",before:{...before,spellname:"Silence"}}}]),false);
+ assert.equal(validBatch([{...rows[0],recovery:{rowId:"partial",before:{spellname:""}}}]),false);
+});
+test("recovery fill failure is uncertain and does not replay",async()=>{
+ const before={spellname:"",spellprepared:false,spelldescription:""},s=setup({failFill:true,existing:[{rowId:"partial",sourceSection:"spell-2",fields:before}]});
+ const rows=[{...spell("Aid"),recovery:{rowId:"partial",before}},spell("Silence")],r=await s.execute(command(rows));
+ assert.deepEqual(r.data.rows.map(x=>x.status),["uncertain","not_attempted"]);assert.equal(r.data.rows[0].rowId,"partial");assert.ok(validBatchResult(r.data,rows));
+ assert.equal(s.calls.filter(c=>c[0]==="manage_sheet_row").length,0);assert.equal(s.calls.filter(c=>c[0]==="edit_sheet_fields").length,1);
+});
+test("server and extension agree on alias and recovery contract",async()=>{
+ const server=await import("../site/batch-contract.mjs"),ext=require("../extension/batch-contract.js");
+ const row={...spell("Aid"),aliases:["Auxílio"],recovery:{rowId:"partial",before:{spellname:"",spellprepared:false,spelldescription:""}}};
+ for(const rows of [[row],[row,{...spell("Silence"),recovery:{rowId:"partial",before:{spellname:"",spellprepared:false,spelldescription:""}}}],[row,spell("Auxilio")],[{...row,aliases:["Auxílio","Auxilio"]}],[{...row,aliases:[null]}]])assert.equal(server.validBatch(rows),ext.validBatch(rows));
+});

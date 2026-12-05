@@ -56,19 +56,28 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
  const authenticate=async (deviceId,token)=>{if(!uuid(deviceId)||typeof token!=="string"||! /^[0-9a-f]{64}$/.test(token))throw fail("unauthorized");return {deviceId,tokenHash:await hash(token)};};
  const guard=(s,now,a)=>{const d=s.device;if(!d||d.id!==a.deviceId||d.tokenHash!==a.tokenHash||d.expiresAt<=now)throw fail("unauthorized");};
  return {
-  enqueue(owner,target,edits=null,rowAction=null,selection=null,rows=null){
+  async enqueue(owner,target,edits=null,rowAction=null,selection=null,rows=null,operationId=null){
+   if(operationId!==null&&(rows===null||!uuid(operationId)))throw fail("invalid_operation_id");
    if(rows!==null&&(!validBatch(rows)||edits!==null||rowAction!==null||selection!==null))throw fail("invalid_batch");
    if(selection!==null&&(!validSelection(selection)||edits!==null||rowAction!==null))throw fail("invalid_selection");
    if(!targetOk(target))throw fail("invalid_target");
    if(edits!==null&&!validEdits(edits)||rowAction!==null&&(!validRowAction(rowAction)||edits!==null))throw fail("invalid_edits");
-   const requestId=makeId();if(!uuid(requestId))throw fail("invalid_request_id");
+   const requestId=operationId===null?makeId():operationId.toLowerCase();if(!uuid(requestId))throw fail("invalid_request_id");
+   // Canonicalize object keys, not array order or text, for a stable retry digest.
+   const canonical=v=>Array.isArray(v)?v.map(canonical):object(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
+   const operationDigest=operationId===null?null:await hash(JSON.stringify(canonical({target,rows})));
    return tx(owner,(s,now)=>{
-    const d=s.device;if(!d||d.expiresAt<=now||!Number.isSafeInteger(d.lastSeen)||d.lastSeen>now||now-d.lastSeen>90000)throw fail("device_offline");
-    const list=records(s);if(list.filter(c=>c.phase!=="acknowledged").length>=MAX_RECORDS)throw fail("queue_capacity");
+    const list=records(s);
+    const existing=list.find(c=>c.command.requestId===requestId);
+    if(existing&&operationDigest!==null){
+     if(existing.operationDigest!==operationDigest)throw fail("operation_conflict");
+     return {state:s,result:{status:existing.phase,requestId,duplicate:true,expiresAt:existing.command.expiresAt,...(terminal(existing)?{retainUntil:existing.retainUntil}:{}),...(existing.phase==="expired_claimed"?{mutationPossible:true}:{})}};
+    }
+    const d=s.device;if(!d||d.expiresAt<=now||!Number.isSafeInteger(d.lastSeen)||d.lastSeen>now||now-d.lastSeen>90000)throw fail("device_offline");if(list.filter(c=>c.phase!=="acknowledged").length>=MAX_RECORDS)throw fail("queue_capacity");
     if(list.filter(c=>!terminal(c)).length>=MAX_PENDING)throw fail("command_busy");
     if(list.some(c=>c.command.requestId===requestId))throw fail("invalid_request_id");
     const command={version:VERSION,requestId,type:rows!==null?"create_sheet_rows":rowAction!==null?"manage_sheet_row":edits===null?"read_open_sheet":"edit_sheet_fields",target,...(edits===null?{}:{edits}),...(rowAction===null?{}:{rowAction}),...(selection===null?{}:{selection}),...(rows===null?{}:{rows}),issuedAt:now,expiresAt:now+(edits===null&&rowAction===null&&rows===null?TTL:120000)};
-    const next=withRecords(s,[...list,{phase:"queued",deviceId:d.id,command}]);
+    const next=withRecords(s,[...list,{phase:"queued",deviceId:d.id,command,...(operationDigest===null?{}:{operationDigest})}]);
     const reserved=reservedBytes(records(next));
     if(bytes(next)+reserved>MAX_STATE_BYTES)throw fail("queue_capacity");
     return {state:next,result:{status:"queued",requestId,expiresAt:command.expiresAt,position:list.filter(c=>!terminal(c)).length+1}};
@@ -141,7 +150,7 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
     }
     if(c.phase!=="completed"||JSON.stringify(c.result)!==serialized)throw fail("result_changed");
     const {version,type,target,expiresAt}=c.command;
-    const compact={phase:"acknowledged",deviceId:c.deviceId,command:{version,requestId,type,target,expiresAt},retainUntil:c.retainUntil,finishedAt:c.finishedAt,resultDigest:receipt,resultStatus:c.result.status,mutationPossible:writeType(type)&&(c.result.status!=="ok"||c.result.data?.mutationPossible===true)};
+    const compact={phase:"acknowledged",deviceId:c.deviceId,command:{version,requestId,type,target,expiresAt},retainUntil:c.retainUntil,finishedAt:c.finishedAt,resultDigest:receipt,...(c.operationDigest?{operationDigest:c.operationDigest}:{}),resultStatus:c.result.status,mutationPossible:writeType(type)&&(c.result.status!=="ok"||c.result.data?.mutationPossible===true)};
     return {state:put(s,compact),result:ackSummary(compact)};
    });
   },

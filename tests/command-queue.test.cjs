@@ -100,3 +100,30 @@ test("batch result uses existing write collection, reserve and acknowledges unce
  assert.equal((await c.acknowledge("owner",q.requestId,received.receipt)).mutationPossible,true);
  assert.equal((await c.submit("owner",deviceId,token,result)).duplicate,true);
 });
+
+test("stable batch operation ID deduplicates concurrent enqueue, claim, completion and acknowledgment",async()=>{
+ const {channel:c,advance}=await setup(),rows=[{section:"spell-2",fields:{spellname:"Aid",spelldescription:"Text"},aliases:["Auxílio"]}],key="12345678-abcd-1234-abcd-abcdef123456";
+ const enqueue=(r=rows,t=target)=>c.enqueue("owner",t,null,null,null,r,key);
+ const both=await Promise.all([enqueue(),enqueue()]);
+ assert.equal(both[0].requestId,key);assert.equal(both[1].requestId,key);assert.equal(both.filter(x=>x.duplicate===true).length,1);
+ assert.equal((await c.status("owner")).queued,1);
+ const {command}=await c.poll("owner",deviceId,token);assert.equal(command.requestId,key);
+ assert.equal((await enqueue()).status,"claimed");
+ assert.equal((await c.poll("owner",deviceId,token)).command,null);
+ await assert.rejects(()=>enqueue([{...rows[0],fields:{spellname:"Silence"}}]),e=>e.code==="operation_conflict");
+ await assert.rejects(()=>enqueue(rows,{...target,characterId:"another"}),e=>e.code==="operation_conflict");
+ const result={version:command.version,requestId:key,target,status:"ok",error:null,data:{stage:"native_batch_observed",persistenceConfirmed:false,outcome:"complete",mutationPossible:false,rows:[{index:0,section:"spell-2",rowId:"row-a",status:"filled",error:null}]}};
+ await c.submit("owner",deviceId,token,result);assert.equal((await enqueue()).status,"completed");
+ const received=await c.collect("owner",key,"write");await c.acknowledge("owner",key,received.receipt);
+ assert.equal((await enqueue([{aliases:["Auxílio"],fields:{spelldescription:"Text",spellname:"Aid"},section:"spell-2"}])).status,"acknowledged");
+ assert.equal((await c.status("owner")).queued,0);
+ assert.equal((await c.submit("owner",deviceId,token,result)).duplicate,true);
+ advance(30*60000+1);assert.equal((await c.collect("owner",key,"write")).status,"not_available");
+});
+test("expired claimed batch cannot be re-enqueued with same operation ID",async()=>{
+ const {channel:c,advance}=await setup(),rows=[{section:"spell-2",fields:{spellname:"Aid"}}],key="12345678-abcd-1234-abcd-abcdef123457";
+ const enqueue=()=>c.enqueue("owner",target,null,null,null,rows,key);
+ await enqueue();await c.poll("owner",deviceId,token);advance(120000);
+ const retry=await enqueue();assert.equal(retry.status,"expired_claimed");assert.equal(retry.duplicate,true);assert.equal(retry.mutationPossible,true);
+ assert.equal((await c.poll("owner",deviceId,token)).command,null);
+});

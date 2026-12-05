@@ -7,16 +7,32 @@ const id=v=>typeof v==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(v);
 const uuid=v=>typeof v==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v);
 const field=v=>typeof v==="string"&&/^[a-z][a-z0-9_]{0,127}$/.test(v)&&!/(?:password|credential|token|cookie|session|authorization|secret)/i.test(v)&&!["character_name","constructor","prototype","__proto__","rollcontent","spellattackid","spellid","rollbase","rollbase_dmg","rollbase_crit"].includes(v);
 const val=v=>typeof v==="boolean"||typeof v==="string"&&v.length<=8192;
-const norm=v=>v.normalize("NFKC").trim().replace(/\s+/g," ").toLowerCase();
+const norm=v=>v.normalize("NFKD").replace(/\p{M}/gu,"").trim().replace(/\s+/g," ").toLowerCase();
+const validName=v=>typeof v==="string"&&v.length<=512&&!!norm(v);
+function nameKeys(r){
+ const names=[r.fields[anchors[r.section]],...(r.aliases??[])].map(norm);
+ const keys=new Set(names);
+ // Parenthetical bilingual forms are recognized only when both names were explicitly supplied.
+ for(const a of names)for(const b of names)if(a!==b)keys.add(a+" ("+b+")");
+ return keys;
+}
+const matchesName=(r,v)=>typeof v==="string"&&nameKeys(r).has(norm(v));
+const allowedRowKeys=r=>obj(r)&&Object.hasOwn(r,"section")&&Object.hasOwn(r,"fields")&&Object.keys(r).every(k=>["section","fields","aliases","recovery"].includes(k));
 const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).byteLength;
 function validBatch(rows){
  if(!Array.isArray(rows)||rows.length<1||rows.length>MAX_ROWS)return false;
- const seen=new Set();
+ const seen=new Set(),recoveries=new Set();
  for(const r of rows){
-  if(!exact(r,["section","fields"])||!Object.hasOwn(anchors,r.section)||!obj(r.fields))return false;
+  if(!allowedRowKeys(r)||!Object.hasOwn(anchors,r.section)||!obj(r.fields))return false;
   const keys=Object.keys(r.fields),a=anchors[r.section],name=r.fields[a];
   if(!keys.length||keys.length>MAX_FIELDS||!keys.every(k=>field(k)&&val(r.fields[k]))||!Object.hasOwn(r.fields,a)||typeof name!=="string"||!norm(name)||name.length>512)return false;
-  const k=r.section+":"+norm(name);if(seen.has(k))return false;seen.add(k);
+  if(Object.hasOwn(r,"aliases")&&(!Array.isArray(r.aliases)||r.aliases.length>8||!r.aliases.every(validName)||new Set(r.aliases.map(norm)).size!==r.aliases.length))return false;
+  for(const n of nameKeys(r)){const k=r.section+":"+n;if(seen.has(k))return false;seen.add(k);}
+  if(Object.hasOwn(r,"recovery")){
+   const v=r.recovery;
+   if(!exact(v,["rowId","before"])||!id(v.rowId)||!exact(v.before,keys)||!keys.every(k=>val(v.before[k])&&typeof v.before[k]===typeof r.fields[k])||typeof v.before[a]!=="string"||(v.before[a]!==""&&!matchesName(r,v.before[a])))return false;
+   const k=r.section+":"+v.rowId;if(recoveries.has(k))return false;recoveries.add(k);
+  }
  }
  return bytes(rows)<=MAX_BATCH_BYTES;
 }
@@ -29,18 +45,18 @@ function validBatchResult(d,rows){
  for(const [i,r] of d.rows.entries()){
   if(!exact(r,["index","section","rowId","status","error"])||r.index!==i||r.section!==rows[i].section)return false;
   if(stopped){if(r.status!=="not_attempted"||r.rowId!==null||r.error!==null)return false;continue;}
-  if(r.status==="filled"||r.status==="skipped_existing"){
-   if(!id(r.rowId)||r.error!==null||ids.has(r.section+":"+r.rowId))return false;
+  if(r.status==="filled"||r.status==="skipped_existing"||r.status==="recovered"){
+   if(!id(r.rowId)||r.error!==null||ids.has(r.section+":"+r.rowId)||(rows[i].recovery?(r.status!=="recovered"||r.rowId!==rows[i].recovery.rowId):r.status==="recovered"))return false;
    ids.add(r.section+":"+r.rowId);
   }else if(r.status==="blocked"||r.status==="uncertain"){
    if(r.rowId!==null&&!id(r.rowId)||typeof r.error!=="string"||!r.error.length||r.error.length>160)return false;
-   if(r.status==="blocked"&&r.rowId!==null)return false;
+   if(r.status==="blocked"&&r.rowId!==null||rows[i].recovery&&r.rowId!==null&&r.rowId!==rows[i].recovery.rowId)return false;
    stopped=true;uncertain=r.status==="uncertain";
   }else return false;
  }
  return d.outcome===(stopped?"partial":"complete")&&d.mutationPossible===uncertain;
 }
 
-const api={MAX_ROWS,MAX_FIELDS,anchors,validBatch,validBatchCommand,validBatchResult,norm};
+const api={MAX_ROWS,MAX_FIELDS,anchors,validBatch,validBatchCommand,validBatchResult,matchesName,norm};
 if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniBatchContract=api;
 })(globalThis);

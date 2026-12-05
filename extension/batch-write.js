@@ -27,13 +27,20 @@ function createBatchWriter({writer,readCommand,clock=Date.now}){
     const anchor=api.anchors[r.section],name=r.fields[anchor];
     const observed=await read({section:r.section,fields:[anchor]});
     if(observed.some(x=>typeof x.fields?.[anchor]!=="string"||x.conflicts?.includes(anchor)))throw Error("anchor_unobserved");
-    const duplicates=observed.filter(x=>api.norm(x.fields[anchor])===api.norm(name));
+    const duplicates=observed.filter(x=>api.matchesName(r,x.fields[anchor]));
     if(duplicates.length>1)throw Error("ambiguous_existing");
     // A matching existing name is never edited. A new row is permitted only
     // if all native row IDs agree with the selectively observed anchors.
-    if(duplicates.length===1){item("skipped_existing",duplicates[0].rowId);continue;}
-    if(observed.some(x=>!x.fields[anchor].trim()))throw Error("blank_existing_row");
-    phase="create";attempted=true;
+    const recovery=r.recovery;
+    if(recovery){
+     phase="recover_preflight";
+     const existing=observed.find(x=>x.rowId===recovery.rowId);
+     if(!existing||existing.fields[anchor]!==recovery.before[anchor]||duplicates.some(x=>x.rowId!==recovery.rowId))throw Error("recovery_anchor_mismatch");
+     rowId=recovery.rowId;
+    }else{
+     if(duplicates.length===1){item("skipped_existing",duplicates[0].rowId);continue;}
+     if(observed.some(x=>!x.fields[anchor].trim()))throw Error("blank_existing_row");
+     phase="create";attempted=true;
     const created=await writer.execute(sub("manage_sheet_row",{rowAction:{action:"create",section:r.section,rowId:null,anchorField:null,anchorValue:null}},120000),{session,expectedIds:observed.map(x=>x.rowId).sort()});
     if(created?.status!=="ok"){
      // Only explicit preflight/authorization rejection proves this creation did not run.
@@ -41,30 +48,34 @@ function createBatchWriter({writer,readCommand,clock=Date.now}){
      throw Error("create_failed");
     }
     rowId=created.data?.rowId??null;
-    if(!rowId)throw Error("row_id_missing");
-    phase="read_new_row";
+     if(!rowId)throw Error("row_id_missing");
+    }
+    phase=recovery?"read_recovery_row":"read_new_row";
     const keys=Object.keys(r.fields),fresh=await read({section:r.section,rowId,fields:keys});
     if(fresh.length!==1||fresh[0].rowId!==rowId)throw Error("new_row_unobserved");
     const f=fresh[0].fields;
-    if(!own(f,anchor)||f[anchor]!=="")throw Error("new_anchor_not_blank");
+    if(!own(f,anchor)||f[anchor]!== (recovery?recovery.before[anchor]:""))throw Error(recovery?"recovery_anchor_mismatch":"new_anchor_not_blank");
     const edits=[];
     for(const field of keys){
      const before=valueOf(f[field]),after=r.fields[field];
      if(!own(f,field)||fresh[0].conflicts?.includes(field)||before===null||typeof before!==typeof after)throw Error("new_field_unobserved");
+     if(recovery&&before!==recovery.before[field])throw Error("recovery_value_mismatch");
      if(before!==after)edits.push({section:r.section,rowId,field,before,after});
     }
     phase="fill";
     if(edits.length){
+     // Mark recovery uncertain before native input; even a failed fill may have changed fields.
+     attempted=true;
      const filled=await writer.execute(sub("edit_sheet_fields",{edits},120000),{session});
      if(filled?.status!=="ok")throw Error("fill_failed");
     }
     phase="verify";
     const final=await read({section:r.section,rowId,fields:keys});
     if(final.length!==1||final[0].rowId!==rowId||keys.some(k=>final[0].conflicts?.includes(k)||valueOf(final[0].fields?.[k])!==r.fields[k]))throw Error("readback_mismatch");
-    item("filled",rowId);
+    item(recovery?"recovered":"filled",rowId);
    }catch(e){
-    const known=["deadline","read_failed","read_scope","session_or_deadline","anchor_unobserved","ambiguous_existing","blank_existing_row","create_failed","row_id_missing","new_row_unobserved","new_anchor_not_blank","new_field_unobserved","fill_failed","readback_mismatch"];
-    uncertain=attempted;stopped=true;item(uncertain?"uncertain":"blocked",rowId,phase+":"+(known.includes(e?.message)?e.message:"operation_failed"));
+    const known=["deadline","read_failed","read_scope","session_or_deadline","anchor_unobserved","ambiguous_existing","blank_existing_row","create_failed","row_id_missing","new_row_unobserved","new_anchor_not_blank","new_field_unobserved","fill_failed","readback_mismatch","recovery_anchor_mismatch","recovery_value_mismatch"];
+    uncertain=attempted;stopped=true;item(uncertain?"uncertain":"blocked",uncertain?rowId:null,phase+":"+(known.includes(e?.message)?e.message:"operation_failed"));
    }
   }
   return {...base,status:"ok",data:{stage:"native_batch_observed",persistenceConfirmed:false,outcome:stopped?"partial":"complete",mutationPossible:uncertain,rows:results},error:null};
