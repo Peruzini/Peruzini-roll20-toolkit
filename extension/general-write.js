@@ -138,6 +138,7 @@ function control(identity,edit,mode,expected,deadline){
   if(all.length&&editable.length===0){
    const candidates=all.filter(eligible);
    if(!candidates.length)return fail("control_readonly");
+   if(actualMode==="npc")return fail("npc_open_edit_panel");
    const hiddenPage=candidates.some(x=>{const p=pageOf(x);return p&&!visible(p)});
    if(hiddenPage)return fail("owner_page_hidden");
    const simple=candidates.some(x=>{
@@ -146,7 +147,6 @@ function control(identity,edit,mode,expected,deadline){
     return [...(p.parentElement?.children??[])].some(t=>t.tagName==="INPUT"&&t.type==="hidden"&&["attr_simpleproficencies","attr_simpleinventory","attr_simpletraits"].includes(t.name)&&t.value==="simple");
    });
    if(simple)return fail("section_simple_mode");
-   if(actualMode==="npc")return fail("npc_open_edit_panel");
    const flags=candidates.flatMap(matchingFlags);
    if(flags.length&&!flags.some(t=>!t.checked))return fail("presentation_open_but_hidden");
    if(flags.length)return fail("presentation_flag_closed");
@@ -512,7 +512,7 @@ function createWriter({chromeApi,reader,identity,enabled,clock=Date.now}){
     }
     return {...base,status:"ok",data:{stage:"native_input_observed",persistenceConfirmed:false,results},error:null};
    }catch(e){
-    const known=new Set(["access","editor_not_unique","editor_not_active","identity","context_changed","command_expired","read_disabled","roll20_permission_missing","debugger_permission_missing","write_session_revoked","window_not_focused","field_focus_lost","field_active_element_mismatch","field_document_not_focused","field_control_pointer_obstructed","field_pointer_inventorysubflag","field_pointer_options_flag","field_pointer_details_flag","field_pointer_other_control","field_pointer_outside_viewport","field_pointer_overlay","field_owner_page_ambiguous","field_pointer_moved","field_pointer_failed","pointer_invalid","sheet_iframe_not_unique","sheet_iframe_identity_mismatch","sheet_iframe_size_mismatch","sheet_iframe_geometry","sheet_iframe_obstructed","pointer_frame_unavailable","field_current_value_mismatch","field_control_not_unique_or_visible","field_control_unavailable","field_focus_failed","field_focus_changed","field_not_found","field_control_hidden_or_readonly","field_control_readonly","field_owner_page_hidden","field_section_simple_mode","field_presentation_open_but_hidden","field_presentation_flag_closed","field_presentation_flag_not_found","field_presentation_control_ambiguous","field_control_ambiguous","native_value_not_confirmed","row_change_not_observed","row_inspection_failed","unexpected_row_delta"]);
+    const known=new Set(["access","editor_not_unique","editor_not_active","identity","context_changed","command_expired","read_disabled","roll20_permission_missing","debugger_permission_missing","write_session_revoked","window_not_focused","field_focus_lost","field_active_element_mismatch","field_document_not_focused","field_control_pointer_obstructed","field_pointer_inventorysubflag","field_pointer_options_flag","field_pointer_details_flag","field_pointer_other_control","field_pointer_outside_viewport","field_pointer_overlay","field_owner_page_ambiguous","field_pointer_moved","field_pointer_failed","pointer_invalid","sheet_iframe_not_unique","sheet_iframe_identity_mismatch","sheet_iframe_size_mismatch","sheet_iframe_geometry","sheet_iframe_obstructed","pointer_frame_unavailable","field_current_value_mismatch","field_control_not_unique_or_visible","field_control_unavailable","field_focus_failed","field_focus_changed","field_not_found","field_control_hidden_or_readonly","field_control_readonly","field_owner_page_hidden","field_section_simple_mode","field_presentation_open_but_hidden","field_presentation_flag_closed","field_presentation_flag_not_found","field_presentation_control_ambiguous","field_control_ambiguous","field_npc_open_edit_panel","field_sheet_mode_changed","field_npc_mode_required","field_npc_field_not_allowed","native_value_not_confirmed","row_change_not_observed","row_inspection_failed","unexpected_row_delta"]);
     const reason=known.has(e?.message)?e.message:phase==="debugger_attach"?"debugger_attach_failed":"operation_failed";
     return reject((attempted?"write_uncertain_read_before_retry":"precondition")+":"+phase+":"+reason);
    }
