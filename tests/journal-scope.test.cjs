@@ -1,6 +1,7 @@
 const test=require("node:test"),assert=require("node:assert/strict"),vm=require("node:vm");
-const {inspectJournal,validPreview,approve,permits,preview,CAMPAIGN,FOLDER}=require("../extension/journal-scope.js");
-const target={n:FOLDER,id:"folder-npc",i:["polvo","shark","archived","white","handout",{n:"Nested",id:"sub",i:["nested"]}]};
+const {inspectJournal,validPreview,approve,permits,preview,CAMPAIGN,FOLDER,MISSION}=require("../extension/journal-scope.js");
+const mission={n:MISSION,id:"mission-npc",i:["polvo","shark","archived","white","handout",{n:"Nested",id:"sub",i:["nested"]}]};
+const target={n:FOLDER,id:"folder-npc",i:[{n:"Sangue nos Trilhos - Peruzini",id:"trilhos",i:["other"]},mission]};
 const entries={polvo:{name:"Polvo gigante"},shark:{name:"Tubarão costeiro"},archived:{name:"Archived",archived:true},white:{name:"Grande Besta Branca"},nested:{name:"Nested NPC"},other:{name:"Other PC"}};
 function scan({campaignId=CAMPAIGN,tree=[{n:"Outside",id:"otherfolder",i:["other"]},target],items=entries}={}){
  const calls=[];
@@ -12,7 +13,7 @@ test("10A inventory only direct characters in exact folder, excluding archived a
  const {result,calls}=scan();assert.ok(validPreview(result));assert.deepEqual(result.members,[{characterId:"polvo",characterName:"Polvo gigante"},{characterId:"shark",characterName:"Tubarão costeiro"}]);assert.deepEqual(calls,["polvo","shark","archived","white","handout"]);assert.ok(!JSON.stringify(result).includes("Other PC"));
 });
 test("10A no member lookup for wrong campaign, ambiguous or absent folder",()=>{
- for(const o of [{campaignId:"other"},{tree:[target,{...target,id:"another"}]},{tree:[]},{tree:[{...target,i:["polvo","polvo"]}]}]){const x=scan(o);assert.equal(x.result.state,"journal_blocked");assert.deepEqual(x.calls,[]);}
+ for(const o of [{campaignId:"other"},{tree:[target,{...target,id:"another"}]},{tree:[]},{tree:[{...target,i:[{...mission,i:["polvo","polvo"]}]}]}]){const x=scan(o);assert.equal(x.result.state,"journal_blocked");assert.deepEqual(x.calls,[]);}
 });
 test("10A scope grant explicitly selects IDs and fails closed when membership or context changes",()=>{
  const p=scan().result,context={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},now=1000;
@@ -37,9 +38,11 @@ function domScan(opts={}){
  };
  const doc=node("DOCUMENT",[]),r=node("DIV",[],{id:"journalfolderroot"},"",doc);
  const f=node("LI",["dd-folder"],{"data-globalfolderid":"folder-npc"},"",r);
- node("DIV",["dd-content"],{},FOLDER,f);const l=node("OL",["dd-list"],{},"",f);l.hidden=!!opts.collapsed;
+ node("DIV",["dd-content"],{},FOLDER,f);const parentList=node("OL",["dd-list"],{},"",f);parentList.hidden=!!opts.collapsed;
+ const mission=node("LI",["dd-folder"],{"data-globalfolderid":"mission-npc"},"",parentList);node("DIV",["dd-content"],{},opts.missingMission?"Outra aventura":MISSION,mission);const l=node("OL",["dd-list"],{},"",mission);l.hidden=!!opts.missionCollapsed;
+ const sibling=node("LI",["dd-folder"],{"data-globalfolderid":"trilhos"},"",parentList);node("DIV",["dd-content"],{},opts.duplicateMission?MISSION:"Sangue nos Trilhos - Peruzini",sibling);const siblingList=node("OL",["dd-list"],{},"",sibling);
  const make=(parent,id,text,classes=["character"],attrs={})=>{const wrapper=opts.wrapper?node("LI",[],{},"",parent):parent;const row=node(opts.wrapper?"DIV":"LI",opts.untyped?[]:classes,{"data-itemid":id,...attrs},"",wrapper);node("SPAN",["name"],{},text,row);return row};
- make(l,"polvo","Polvo gigante");make(l,"white","Grande Besta Branca");make(l,"archived","Archived",["character"],{"data-archived":"true"});make(l,"handout","Handout",["handout"]);make(l,"hidden","Hidden").hidden=true;
+ make(siblingList,"trilhos-npc","NPC de Sangue nos Trilhos");make(l,"polvo","Polvo gigante");make(l,"white","Grande Besta Branca");make(l,"archived","Archived",["character"],{"data-archived":"true"});make(l,"handout","Handout",["handout"]);make(l,"hidden","Hidden").hidden=true;
  const sub=node("LI",["dd-folder"],{"data-globalfolderid":"nested"},"",l);node("DIV",["dd-content"],{},"Nested",sub);const sublist=node("OL",["dd-list"],{},"",sub);make(sublist,"nested-npc","Other NPC");
  const other=node("LI",["dd-folder"],{"data-globalfolderid":"other"},"",r);node("DIV",["dd-content"],{},opts.duplicate?FOLDER:"Outside",other);const otherList=node("OL",["dd-list"],{},"",other);make(otherList,"pc","Other PC");
  if(opts.duplicateId)make(l,"polvo","Duplicate");if(opts.hideRoot)r.hidden=true;
@@ -47,7 +50,7 @@ function domScan(opts={}){
  return JSON.parse(JSON.stringify(result));
 }
 test("10D1 rendered Journal inventory works without d20, only visible typed direct children",()=>{
- const p=domScan();assert.ok(validPreview(p));assert.deepEqual(p.members,[{characterId:"polvo",characterName:"Polvo gigante"}]);assert.equal(p.folderId,"folder-npc");
+ const p=domScan();assert.ok(validPreview(p));assert.deepEqual(p.members,[{characterId:"polvo",characterName:"Polvo gigante"}]);assert.equal(p.folderId,"mission-npc");assert.equal(p.parentFolderId,"folder-npc");
 });
 test("10D1 DOM fallback rejects collapsed, hidden, ambiguous and wrong campaign without model access",()=>{
  for(const [o,reason] of [[{collapsed:true},"folder_expand_required"],[{hideRoot:true},"journal_not_visible"],[{duplicate:true},"folder_ambiguous"],[{duplicateId:true},"member_schema"],[{wrongCampaign:true},"campaign_mismatch"]])assert.equal(domScan(o).reason,reason);
@@ -55,3 +58,5 @@ test("10D1 DOM fallback rejects collapsed, hidden, ambiguous and wrong campaign 
 
 test("10D2 nested typed marker within direct list wrapper",()=>{const p=domScan({wrapper:true});assert.ok(validPreview(p));assert.deepEqual(p.members,[{characterId:"polvo",characterName:"Polvo gigante"}]);});
 test("10D2 untyped item markers remain excluded and report structural evidence",()=>{const p=domScan({untyped:true});assert.ok(validPreview(p));assert.equal(p.members.length,0);assert.ok(p.diagnostics.itemMarkers>0);assert.equal(p.diagnostics.typedCharacters,0);assert.ok(p.diagnostics.shapes.every(s=>typeof s.tag==="string"));});
+
+test("10D3 exact Porto Alvor child only, sibling excluded, collapsed or missing mission blocked",()=>{const p=domScan();assert.ok(validPreview(p));assert.equal(p.missionFolderName,MISSION);assert.deepEqual(p.members,[{characterId:"polvo",characterName:"Polvo gigante"}]);for(const [o,reason] of [[{missionCollapsed:true},"mission_folder_expand_required"],[{missingMission:true},"mission_folder_absent"],[{duplicateMission:true},"mission_folder_ambiguous"]])assert.equal(domScan(o).reason,reason);const g=approve(p,["polvo"],{tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},1000,"grant-a");assert.equal(permits(g,{...p,parentFolderId:"changed"},{campaignId:CAMPAIGN,characterId:"polvo"},g.context,1001),false);});

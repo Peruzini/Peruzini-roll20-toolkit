@@ -1,7 +1,7 @@
 const test=require("node:test"),assert=require("node:assert/strict"),vm=require("node:vm");
 const {createNavigator,controlJournal,comparable}=require("../extension/journal-navigator.js");
 const {approve,CAMPAIGN,FOLDER}=require("../extension/journal-scope.js");
-const target={campaignId:CAMPAIGN,characterId:"npc-a"},member={characterId:"npc-a",characterName:"Polvo gigante"},context={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},p={state:"journal_preview",campaignId:CAMPAIGN,folderName:FOLDER,folderId:"folder-a",members:[member]},now=1000,grant=approve(p,[target.characterId],context,now,"grant-a");
+const target={campaignId:CAMPAIGN,characterId:"npc-a"},member={characterId:"npc-a",characterName:"Polvo gigante"},context={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},p={state:"journal_preview",campaignId:CAMPAIGN,folderName:FOLDER,missionFolderName:"A Maldição de Porto Alvor",parentFolderId:"parent-peruzini",folderId:"folder-a",members:[member]},now=1000,grant=approve(p,[target.characterId],context,now,"grant-a");
 const keys={npctrait:"npcTraits",npcaction:"npcActions",npcbonusaction:"npcBonusActions",npcreaction:"npcReactions","npcaction-l":"npcLegendaryActions","npcaction-m":"npcMythicActions"};
 const snap={identity:{...target,characterName:member.characterName},sections:{npcCombat:{npc_ac:"12"}},repeated:Object.fromEntries(Object.values(keys).map(k=>[k,{status:"not-observed",rows:[]}])),coverage:{sheetMode:"npc",npcNativeRows:Object.keys(keys).map(section=>({section,count:0,rows:[],truncated:false}))}};
 function fixture(opts={}){

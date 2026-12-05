@@ -1,12 +1,12 @@
 (function(root){"use strict";
-const CAMPAIGN="21274538",FOLDER="Peruzini NPC";
+const CAMPAIGN="21274538",FOLDER="Peruzini NPC",MISSION="A Maldição de Porto Alvor";
 const id=x=>typeof x==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(x);
 const name=x=>typeof x==="string"&&x.length>0&&x.length<=160&&x.trim()===x&&!/[\u0000-\u001f]/.test(x);
 const excluded=x=>x.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().includes("besta branca");
 // Self-contained, read-only MAIN-world probe. No model setters, API calls,
 // credentials, attributes, handouts, token data or arbitrary DOM selectors.
 function inspectJournal(){
- const campaignId="21274538",folderName="Peruzini NPC";
+ const campaignId="21274538",folderName="Peruzini NPC",missionFolderName="A Maldição de Porto Alvor";
  const fail=reason=>({state:"journal_blocked",reason});
  try{
   if(String(globalThis.campaign_id??"")!==campaignId)return fail("campaign_mismatch");
@@ -22,11 +22,21 @@ function inspectJournal(){
    if(folders.length>1000)return fail("folder_schema");
    const matched=folders.filter(f=>Array.from(f.children).some(h=>h.classList.contains("dd-content")&&h.textContent.trim()===folderName));
    if(matched.length!==1)return fail(matched.length?"folder_ambiguous":"folder_dom_absent");
-   const folder=matched[0],folderId=folder.getAttribute("data-globalfolderid");
-   if(!validId(folderId)||folders.filter(f=>f.getAttribute("data-globalfolderid")===folderId).length!==1)return fail("folder_id_unavailable");
-   if(!visible(folder))return fail("folder_not_visible");
-   const lists=Array.from(folder.children).filter(e=>e.tagName==="OL"&&e.classList.contains("dd-list"));
-   if(lists.length!==1||!visible(lists[0]))return fail("folder_expand_required");
+   const parent=matched[0],parentFolderId=parent.getAttribute("data-globalfolderid");
+   if(!validId(parentFolderId)||folders.filter(f=>f.getAttribute("data-globalfolderid")===parentFolderId).length!==1)return fail("folder_id_unavailable");
+   if(!visible(parent))return fail("folder_not_visible");
+   const ownLists=f=>Array.from(f.children).filter(e=>e.tagName==="OL"&&e.classList.contains("dd-list"));
+   const parentLists=ownLists(parent);
+   if(parentLists.length!==1||!visible(parentLists[0]))return fail("folder_expand_required");
+   // Authorize only the exact adventure below Peruzini NPC, never siblings
+   // or deeper subfolders, even if they contain matching character names.
+   const missions=folders.filter(f=>f.parentElement===parentLists[0]&&Array.from(f.children).some(h=>h.classList.contains("dd-content")&&h.textContent.trim()===missionFolderName));
+   if(missions.length!==1)return fail(missions.length?"mission_folder_ambiguous":"mission_folder_absent");
+   const folder=missions[0],folderId=folder.getAttribute("data-globalfolderid");
+   if(!validId(folderId)||folderId===parentFolderId||folders.filter(f=>f.getAttribute("data-globalfolderid")===folderId).length!==1)return fail("folder_id_unavailable");
+   if(!visible(folder))return fail("mission_folder_not_visible");
+   const lists=ownLists(folder);
+   if(lists.length!==1||!visible(lists[0]))return fail("mission_folder_expand_required");
    // The typed item may be the list entry itself or a descendant wrapper.
    // Nearest folder and nearest direct-list child must still be unambiguous.
    const items=all(lists[0],"[data-itemid]").filter(e=>e.closest("[data-globalfolderid]")===folder);
@@ -47,7 +57,7 @@ function inspectJournal(){
     if(characterName.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().includes("besta branca"))continue;
     members.push({characterId:row.getAttribute("data-itemid"),characterName});
    }
-   return {state:"journal_preview",campaignId,folderName,folderId,members,...(!members.length?{diagnostics}: {})};
+   return {state:"journal_preview",campaignId,folderName,missionFolderName,parentFolderId,folderId,members,...(!members.length?{diagnostics}: {})};
   }
   // Historical model kept only as a non-DOM compatibility fixture; in a real
   // browser a missing/ambiguous Journal never falls back to internal objects.
@@ -66,8 +76,11 @@ function inspectJournal(){
   }
   walk(tree,0);
   if(found.length!==1)return fail(found.length?"folder_ambiguous":"folder_absent");
-  const folder=found[0];const validId=x=>typeof x==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(x);
-  if(!validId(folder.id))return fail("folder_id_unavailable");
+  const parent=found[0],parentFolderId=parent.id;const validId=x=>typeof x==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(x);
+  const missions=parent.i.filter(f=>f&&typeof f==="object"&&f.n===missionFolderName&&Array.isArray(f.i));
+  if(missions.length!==1)return fail(missions.length?"mission_folder_ambiguous":"mission_folder_absent");
+  const folder=missions[0];
+  if(!validId(parentFolderId)||!validId(folder.id)||folder.id===parentFolderId)return fail("folder_id_unavailable");
   // Only direct children; no implicit authorization of nested folders.
   const ids=folder.i.filter(x=>typeof x==="string");
   if(ids.length>100||new Set(ids).size!==ids.length||ids.some(x=>!validId(x)))return fail("member_schema");
@@ -82,19 +95,19 @@ function inspectJournal(){
    if(characterName.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().includes("besta branca"))continue;
    members.push({characterId,characterName});
   }
-  return {state:"journal_preview",campaignId,folderName,folderId:folder.id,members};
+  return {state:"journal_preview",campaignId,folderName,missionFolderName,parentFolderId,folderId:folder.id,members};
  }catch{return fail("journal_schema_or_access");}
 }
 function validPreview(p){
- return !!p&&p.state==="journal_preview"&&p.campaignId===CAMPAIGN&&p.folderName===FOLDER&&id(p.folderId)&&Array.isArray(p.members)&&p.members.length<=100&&new Set(p.members.map(x=>x.characterId)).size===p.members.length&&p.members.every(m=>m&&Object.keys(m).length===2&&id(m.characterId)&&name(m.characterName)&&!excluded(m.characterName));
+ return !!p&&p.state==="journal_preview"&&p.campaignId===CAMPAIGN&&p.folderName===FOLDER&&p.missionFolderName===MISSION&&id(p.parentFolderId)&&id(p.folderId)&&p.parentFolderId!==p.folderId&&Array.isArray(p.members)&&p.members.length<=100&&new Set(p.members.map(x=>x.characterId)).size===p.members.length&&p.members.every(m=>m&&Object.keys(m).length===2&&id(m.characterId)&&name(m.characterName)&&!excluded(m.characterName));
 }
 function approve(preview,selectedIds,context,now,grantId){
  if(!validPreview(preview)||!Array.isArray(selectedIds)||!selectedIds.length||selectedIds.length>12||new Set(selectedIds).size!==selectedIds.length||!selectedIds.every(x=>id(x)&&preview.members.some(m=>m.characterId===x))||!Number.isSafeInteger(context?.tabId)||!Number.isSafeInteger(context?.windowId)||typeof context.url!=="string"||!Number.isSafeInteger(now)||!id(grantId))throw Error("journal_selection_invalid");
  const url=new URL(context.url);if(url.origin!=="https://app.roll20.net"||!/^\/editor(?:\/|$)/.test(url.pathname))throw Error("journal_context_invalid");
- return {grantId,campaignId:CAMPAIGN,folderId:preview.folderId,context:{tabId:context.tabId,windowId:context.windowId,url:context.url},members:selectedIds.map(x=>({...preview.members.find(m=>m.characterId===x)})),expiresAt:now+30*60000};
+ return {grantId,campaignId:CAMPAIGN,folderId:preview.folderId,parentFolderId:preview.parentFolderId,context:{tabId:context.tabId,windowId:context.windowId,url:context.url},members:selectedIds.map(x=>({...preview.members.find(m=>m.characterId===x)})),expiresAt:now+30*60000};
 }
 function permits(grant,preview,target,context,now){
- if(!grant||!validPreview(preview)||grant.campaignId!==CAMPAIGN||grant.folderId!==preview.folderId||!Number.isSafeInteger(now)||now>=grant.expiresAt||!context||context.tabId!==grant.context?.tabId||context.windowId!==grant.context?.windowId||context.url!==grant.context?.url||target?.campaignId!==CAMPAIGN)return false;
+ if(!grant||!validPreview(preview)||grant.campaignId!==CAMPAIGN||grant.folderId!==preview.folderId||grant.parentFolderId!==preview.parentFolderId||!Number.isSafeInteger(now)||now>=grant.expiresAt||!context||context.tabId!==grant.context?.tabId||context.windowId!==grant.context?.windowId||context.url!==grant.context?.url||target?.campaignId!==CAMPAIGN)return false;
  const approved=grant.members?.find(m=>m.characterId===target.characterId);
  return !!approved&&preview.members.some(m=>m.characterId===approved.characterId&&m.characterName===approved.characterName&&!excluded(m.characterName));
 }
@@ -110,9 +123,9 @@ async function preview({chromeApi,enabled}){
   if(!await access()||live.id!==t.id||live.windowId!==t.windowId||live.url!==t.url)return fail("context_changed");
   const p=out.length===1&&out[0].frameId===0?out[0].result:null;
   if(validPreview(p))return p;
-  return fail(["campaign_mismatch","journal_not_visible","journal_dom_ambiguous","folder_dom_absent","folder_not_visible","folder_expand_required","member_dom_name_unverified","member_dom_ambiguous","journal_model_unavailable","folder_data_unavailable","folder_schema","folder_ambiguous","folder_absent","folder_id_unavailable","member_schema","member_identity","member_name","archive_state_unknown","journal_schema_or_access"].includes(p?.reason)?p.reason:"journal_unverified");
+  return fail(["campaign_mismatch","journal_not_visible","journal_dom_ambiguous","folder_dom_absent","folder_not_visible","folder_expand_required","mission_folder_absent","mission_folder_ambiguous","mission_folder_not_visible","mission_folder_expand_required","member_dom_name_unverified","member_dom_ambiguous","journal_model_unavailable","folder_data_unavailable","folder_schema","folder_ambiguous","folder_absent","folder_id_unavailable","member_schema","member_identity","member_name","archive_state_unknown","journal_schema_or_access"].includes(p?.reason)?p.reason:"journal_unverified");
  }catch{return fail("journal_unavailable");}
 }
-const api={inspectJournal,validPreview,approve,permits,preview,CAMPAIGN,FOLDER};
+const api={inspectJournal,validPreview,approve,permits,preview,CAMPAIGN,FOLDER,MISSION};
 if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniJournalScope=api;
 })(globalThis);

@@ -1,7 +1,7 @@
 const test=require("node:test"),assert=require("node:assert/strict");
 const {createController,allowed,KEY,INFLIGHT}=require("../extension/journal-batch.js");
 const {CAMPAIGN,FOLDER}=require("../extension/journal-scope.js");
-const now=1000,m={characterId:"npc-a",characterName:"Polvo gigante"},p={state:"journal_preview",campaignId:CAMPAIGN,folderName:FOLDER,folderId:"folder",members:[m]},target={campaignId:CAMPAIGN,characterId:m.characterId},cmd={version:"r20-bridge-1",requestId:"req",type:"edit_sheet_fields",target,expiresAt:now+60000,edits:[{section:null,rowId:null,field:"npc_senses",before:"",after:"11"}]};
+const now=1000,m={characterId:"npc-a",characterName:"Polvo gigante"},p={state:"journal_preview",campaignId:CAMPAIGN,folderName:FOLDER,missionFolderName:"A Maldição de Porto Alvor",parentFolderId:"parent-peruzini",folderId:"folder",members:[m]},target={campaignId:CAMPAIGN,characterId:m.characterId},cmd={version:"r20-bridge-1",requestId:"req",type:"edit_sheet_fields",target,expiresAt:now+60000,edits:[{section:null,rowId:null,field:"npc_senses",before:"",after:"11"}]};
 function fixture(opts={}){
  const db={},calls=[],tab={id:1,windowId:2,url:"https://app.roll20.net/editor/",active:true};let ctl,member=p;
  const writer={clear:async()=>{calls.push("clear")},arm:async()=>{calls.push("arm");assert.equal(await ctl.authorize(target),true);return {state:"write_enabled"}}};
