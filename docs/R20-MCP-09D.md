@@ -1,0 +1,9 @@
+# R20-MCP-09D — Seções repetidas NPC
+
+09C aprovado: CI 47536255945, 225/225, commit 21f8c578d339e19f215e7de1fdf066e3187bc076f6a445ef63560093ed795ab7.
+
+Validação desta etapa: seis seções npctrait, npcaction, npcbonusaction, npcreaction, npcaction-l e npcaction-m. Funções control/controlRow reais executadas em VM com DOM sintético: localização de botão nativo, IDs de linha, nomes qualificados e não qualificados, foco, proteção de outra linha, modo divergente, painel fechado, obstrução e remoção somente com âncora correta. Testes de lote utilizam createBatchWriter, assemble e contratos reais; fronteira de entrada Chrome simulada, valida criação/edição/observação, limite de três registros, aliases, proteção contra duplicação, recuperação de mesma linha, erro incerto e interrupção. Não altera fichas.
+
+Referência do guia Porto Alvor: Tentáculo +4, alcance 10 pés, 1d6+2 contundente; agarrar embarcação, Atletismo CD16/ação criativa/derrota libera casco. Fonte: https://docs.google.com/document/d/1d46am6TwoG1X3Q4oBVCslYrafO73YzSvPdKcrXr-kvE/edit . Quatro registros de ação bônus, reação, lendária e mítica são explicitamente sintéticos e NÃO devem ser inseridos no Polvo. Não atribuir recursos não previstos no guia.
+
+Limites: nomes e tipos de campos de ataque são candidatos do contrato 09B; DOM real e comportamento de sheet workers, abertura dos painéis, rolagens e persistência ainda não comprovados. Sem publicação, sem alteração da extensão instalada, pareamento, servidor ou fichas. Gate 09E requer CI verde, publicação coordenada de servidor/extensão, confirmação dos controles reais antes de escrever, e leitura após fechar/reabrir. Preservar 0.12.5 como rollback; não declarar homologação universal antes de validar formatos reais.

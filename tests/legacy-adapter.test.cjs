@@ -2,7 +2,7 @@ const test=require("node:test"),assert=require("node:assert/strict"),vm=require(
 const {control,controlRow}=require("../extension/general-write.js");
 // Minimal deterministic DOM fixture: models the published Legacy sibling flags,
 // repeating rows and CSS hit-test results; not a replacement for real Chrome.
-function fixture({obstruction="center",hidden=false,section="inventory",field="itemweight",qualified=false,page="core",tab="core",normalizedFlag=false,adjacentControls=false,wrongControls=false,buttonTag="button",mirror=false,duplicateControls=false}={}){
+function fixture({obstruction="center",hidden=false,section="inventory",field="itemweight",qualified=false,page="core",tab="core",normalizedFlag=false,adjacentControls=false,wrongControls=false,buttonTag="button",mirror=false,duplicateControls=false,npc=false,sectionHidden=false}={}){
  const rect={left:100,right:140,top:100,bottom:120,width:40,height:20};
  function matches(node,selector){
   return selector.split(",").some(raw=>{
@@ -31,13 +31,14 @@ function fixture({obstruction="center",hidden=false,section="inventory",field="i
  }
  const root=node("div","charsheet");
  const name=node("input","",{name:"attr_character_name"},root);name.value="Fixture";
+ const marker=npc?node("input","",{name:"attr_npc",type:"hidden"},root):null;if(marker)marker.value="1";
  const tabs={};
  for(const t of ["core","spells","bio","options"]){
   const x=node("input","sheet-tab-button sheet-"+t,{name:"attr_tab",type:"radio"},root);x.value=t;x.checked=t===tab;
   x.click=()=>{for(const other of Object.values(tabs))other.checked=false;x.checked=true;x.clicks=(x.clicks||0)+1};tabs[t]=x;
  }
  const pg=node("div","sheet-page sheet-"+page,{},root);pg.hiddenWhen=()=>!tabs[page].checked;
- const group=node("div","repcontainer",{"data-groupname":"repeating_"+section},pg);
+ const group=node("div","repcontainer",{"data-groupname":"repeating_"+section},pg);if(sectionHidden)group.hiddenWhen=()=>true;
  const row=node("div","repitem",{"data-reprowid":"fixture-row"},group),wrong=node("div","repitem",{"data-reprowid":"different-row"},group);
  const item=node("div",section==="inventory"?"sheet-item":"sheet-attack",{},row);
  const flagName=section==="inventory"?"inventorysubflag":"options-flag",panelClass=section==="inventory"?"sheet-subitem":"sheet-options";
@@ -48,17 +49,18 @@ function fixture({obstruction="center",hidden=false,section="inventory",field="i
  if(mirror){const m=node("input","",{name:e.name},row);m.hiddenWhen=()=>true;}
  const controls=node("div","repcontrol",adjacentControls?{}:{"data-groupname":wrongControls?"repeating_other":"repeating_"+section},pg);
  const add=node(buttonTag,"repcontrol_add",{},controls);
+ const del=node("button","repcontrol_del",{},row);
  const otherGroup=node("div","repcontainer",{"data-groupname":"repeating_other"},pg);
  const otherControl=node("div","repcontrol",duplicateControls?{"data-groupname":"repeating_"+section}:{},pg);const otherAdd=node("button","repcontrol_add",{},otherControl);
  const unrelated=node("input","sheet-"+flagName,{name:"attr_"+flagName,type:"checkbox"},wrong);
  const adjacent=node("input","",{name:"attr_"+field},wrong);adjacent.value="99";
  const doc={querySelectorAll:s=>[...(root.matches(s)?[root]:[]),...root.querySelectorAll(s)],activeElement:null,hasFocus:()=>true,
-  elementsFromPoint:(x,y)=>obstruction==="row"?[add]:obstruction==="wrongrow"?[otherAdd]:obstruction==="full"?[flag,e]:obstruction==="other"?[adjacent,e]:obstruction==="center"&&x>=115?[flag,e]:[e],
+  elementsFromPoint:(x,y)=>obstruction==="row"?[add]:obstruction==="remove"?[del]:obstruction==="wrongrow"?[otherAdd]:obstruction==="full"?[flag,e]:obstruction==="other"?[adjacent,e]:obstruction==="center"&&x>=115?[flag,e]:[e],
   elementFromPoint:(x,y)=>doc.elementsFromPoint(x,y)[0]};
  const scope={document:doc,window:{name:"fixture-frame",focus(){}},getComputedStyle:()=>({visibility:"visible",display:"block"}),innerWidth:500,innerHeight:400,Date,Array,Set,Number,Math};
  const run=vm.runInNewContext("("+control.toString()+")",scope),runRow=vm.runInNewContext("("+controlRow.toString()+")",scope);
- const edit={section,rowId:"fixture-row",field,before:"",after:"5"},identity={frameName:"fixture-frame",characterName:"Fixture"};
- return {probe:(mode,expected="")=>run(identity,edit,mode,expected,Date.now()+10000),rowProbe:mode=>runRow(identity,{action:"create",section,rowId:null,anchorField:null,anchorValue:null},mode,Date.now()+10000),flag,unrelated,tabs,e,adjacent,add,otherAdd};
+ const edit={section,rowId:"fixture-row",field,before:"",after:"5"},identity={frameName:"fixture-frame",characterName:"Fixture",...(npc?{sheetMode:"npc"}:{})};
+ return {probe:(mode,expected="")=>run(identity,edit,mode,expected,Date.now()+10000),rowProbe:(mode,action={action:"create",section,rowId:null,anchorField:null,anchorValue:null},id=identity)=>runRow(id,action,mode,Date.now()+10000),fieldProbe:(mode,patch={},expected="")=>run(identity,{...edit,...patch},mode,expected,Date.now()+10000),flag,unrelated,tabs,e,adjacent,add,otherAdd,del,marker};
 }
 test("center overlay is bypassed by verified interior point, never neighboring control",()=>{
  const f=fixture();const result=f.probe("point");
@@ -107,4 +109,45 @@ test("repeating add never targets adjacent different group or foreign hit",()=>{
 test("live adjacent repeating control wins over duplicated same-group labels elsewhere",()=>{
  const f=fixture({adjacentControls:true,duplicateControls:true,obstruction:"row",section:"proficiencies",field:"name"});
  assert.equal(f.rowProbe("prepare").status,"ready");assert.equal(f.rowProbe("point").status,"ready");assert.equal(f.otherAdd.clicks,undefined);
+});
+
+const npcSections=["npctrait","npcaction","npcbonusaction","npcreaction","npcaction-l","npcaction-m"];
+test("09D real injected row locator finds native add button and existing IDs in six NPC sections",()=>{
+ for(const section of npcSections){
+  const f=fixture({npc:true,section,field:"name",obstruction:"row",adjacentControls:true});
+  assert.equal(f.rowProbe("prepare").status,"ready",section);
+  const p=f.rowProbe("point");assert.equal(p.status,"ready",section);
+  assert.deepEqual(Array.from(p.ids),["different-row","fixture-row"]);
+  assert.deepEqual(Array.from(f.rowProbe("inspect").ids),["different-row","fixture-row"]);
+  assert.equal(f.add.clicks,undefined);assert.equal(f.otherAdd.clicks,undefined);
+ }
+});
+test("09D NPC row fields use exact section and row for qualified and unqualified names",()=>{
+ for(const section of npcSections)for(const qualified of [false,true]){
+  const f=fixture({npc:true,section,field:"name",qualified,obstruction:"none"});
+  assert.equal(f.probe("prepare").status,"ready",section);assert.equal(f.probe("point").status,"ready",section);
+  assert.equal(f.fieldProbe("focus").status,"ready");assert.equal(f.fieldProbe("focused").status,"ready");
+  assert.equal(f.fieldProbe("point",{rowId:"different-row"},"99").reason,"pointer_other_control");
+  assert.equal(f.fieldProbe("point",{rowId:"missing-row"}).reason,"field_not_found");
+  assert.equal(f.fieldProbe("point",{section:"attack"}).reason,"npc_field_not_allowed");
+  assert.equal(f.fieldProbe("point",{field:"rollbase"}).reason,"npc_field_not_allowed");
+  assert.equal(f.adjacent.value,"99");
+ }
+});
+test("09D NPC native row controls fail closed for wrong group, hidden controls, wrong mode or obstruction",()=>{
+ const opts={npc:true,section:"npcaction",field:"name"};
+ assert.equal(fixture({...opts,wrongControls:true,obstruction:"row"}).rowProbe("prepare").reason,"row_controls_not_found");
+ assert.equal(fixture({...opts,sectionHidden:true,obstruction:"row"}).rowProbe("prepare").reason,"repeating_section_not_unique");
+ const f=fixture({...opts,obstruction:"wrongrow"});assert.equal(f.rowProbe("point").reason,"row_pointer_obstructed");
+ assert.equal(f.rowProbe("point",{action:"create",section:"attack",rowId:null,anchorField:null,anchorValue:null}).reason,"sheet_mode_section_mismatch");
+ f.marker.value="0";assert.equal(f.rowProbe("point").reason,"sheet_mode_changed");
+ const hidden=fixture({...opts,hidden:true,obstruction:"none"});
+ assert.equal(hidden.probe("prepare").reason,"npc_open_edit_panel");assert.equal(hidden.flag.checked,false);
+});
+test("09D NPC removal locator demands exact row and anchor, never deletes by itself",()=>{
+ const f=fixture({npc:true,section:"npcaction",field:"name",obstruction:"remove",qualified:true});
+ f.e.value="Tentáculo";const action={action:"remove",section:"npcaction",rowId:"fixture-row",anchorField:"name",anchorValue:"Tentáculo"};
+ assert.equal(f.rowProbe("prepare",action).status,"ready");assert.equal(f.rowProbe("point",action).status,"ready");
+ assert.equal(f.rowProbe("point",{...action,anchorValue:"Other"}).reason,"anchor_mismatch");
+ assert.equal(f.rowProbe("point",{...action,rowId:"absent"}).reason,"row_absent");assert.equal(f.del.clicks,undefined);
 });
