@@ -1,4 +1,5 @@
 import { createCommandChannel } from './command-channel.mjs';
+import { scalarSections, repeatingGroups, validSelection } from './read-selection.mjs';
 import { createCommandRoutes } from './command-routes.mjs';
 import { createPairing } from './pairing-core.mjs';
 import { createPairingRoutes } from './pairing-routes.mjs';
@@ -20,7 +21,7 @@ const commandTools = [
     description: 'Solicita leitura parcial de uma única ficha Classic aberta no Roll20. Use os IDs exatos da campanha e do personagem. Retorna requestId. Requer extensão pareada e leitura remota habilitada.',
     inputSchema: {
       type: 'object',
-      properties: { campaignId: campaignIdSchema, characterId: campaignIdSchema },
+      properties: { campaignId: campaignIdSchema, characterId: campaignIdSchema, selection:{type:'object',description:'Filtro opcional de uma seção; spell-1, spell-2 etc. representam níveis. Ausência de linhas não prova ficha vazia.',properties:{section:{type:'string',enum:[...scalarSections,...Object.keys(repeatingGroups)]},rowId:{type:'string',pattern:'^[-A-Za-z0-9_]{1,128}$'},fields:{type:'array',minItems:1,maxItems:40,uniqueItems:true,items:{type:'string',pattern:'^[a-zA-Z][a-zA-Z0-9_]{0,127}$'}}},required:['section'],additionalProperties:false} },
       required: ['campaignId', 'characterId'],
       additionalProperties: false,
     },
@@ -121,15 +122,15 @@ async function handleMcp(request, env) {
     case 'tools/call': {
       const name = message.params?.name;
       if ([...commandTools,...writeTools,acknowledgeTool].some(t=>t.name===name)) {
-        const args=message.params.arguments, keys=name==='confirmar_consumo_resultado'?['requestId','receipt']:name==='solicitar_leitura_ficha'?['campaignId','characterId']:name==='editar_campos_ficha'?['campaignId','characterId','edits']:name==='gerenciar_linhas_ficha'?['campaignId','characterId','rowAction']:Object.hasOwn(args??{},'waitMs')?['requestId','waitMs']:['requestId'];
-        if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==keys.length||keys.some(k=>k==='waitMs'?(!Number.isSafeInteger(args[k])||args[k]<0||args[k]>8000):k==='edits'?!Array.isArray(args[k]):k==='rowAction'?(!args[k]||typeof args[k]!=='object'||Array.isArray(args[k])):typeof args[k]!=='string'))return error(-32602,'Argumentos inválidos');
+        const args=message.params.arguments, keys=name==='confirmar_consumo_resultado'?['requestId','receipt']:name==='solicitar_leitura_ficha'?(Object.hasOwn(args??{},'selection')?['campaignId','characterId','selection']:['campaignId','characterId']):name==='editar_campos_ficha'?['campaignId','characterId','edits']:name==='gerenciar_linhas_ficha'?['campaignId','characterId','rowAction']:Object.hasOwn(args??{},'waitMs')?['requestId','waitMs']:['requestId'];
+        if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==keys.length||keys.some(k=>k==='waitMs'?(!Number.isSafeInteger(args[k])||args[k]<0||args[k]>8000):k==='selection'?!validSelection(args[k]):k==='edits'?!Array.isArray(args[k]):k==='rowAction'?(!args[k]||typeof args[k]!=='object'||Array.isArray(args[k])):typeof args[k]!=='string'))return error(-32602,'Argumentos inválidos');
         const owner=ownerForRequest(request,env);
         if(!owner)return result({isError:true,content:[{type:'text',text:'Acesso reservado ao proprietário autenticado.'}]});
         try{
           const channel=createCommandChannel({store:createD1Store(env.DB)});
           let response;
           if(name==='confirmar_consumo_resultado')response=await channel.acknowledge(owner,args.requestId,args.receipt);
-           else if(name==='solicitar_leitura_ficha')response=await channel.enqueue(owner,args);
+           else if(name==='solicitar_leitura_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},null,null,args.selection??null);
           else if(name==='editar_campos_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},args.edits);
           else if(name==='gerenciar_linhas_ficha')response=await channel.enqueue(owner,{campaignId:args.campaignId,characterId:args.characterId},null,args.rowAction);
           else {
@@ -142,7 +143,7 @@ async function handleMcp(request, env) {
           }
           return result({content:[{type:'text',text:JSON.stringify(response)}],structuredContent:response});
         }catch(e){
-          const reason=['device_offline','command_busy','queue_capacity','invalid_target','invalid_request_id','invalid_edits','invalid_receipt','result_changed'].includes(e.code)?e.code:'service_unavailable';
+          const reason=['device_offline','command_busy','queue_capacity','invalid_target','invalid_request_id','invalid_edits','invalid_receipt','result_changed','invalid_selection'].includes(e.code)?e.code:'service_unavailable';
           return result({isError:true,content:[{type:'text',text:reason}],structuredContent:{status:'error',reason}});
         }
       }

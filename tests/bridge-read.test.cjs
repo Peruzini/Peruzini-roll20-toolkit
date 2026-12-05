@@ -26,3 +26,18 @@ test("expiry preserves terminal metadata, while device revocation removes stale 
  const complete={...state,command:{...state.command,phase:"completed",retainUntil:now+1000,result:{data:snapshot}}};
  assert.deepEqual(pruneCommand(complete,now+1000).commands,[]);
 });
+
+test("reader forwards selection and rejects a reader that ignores it",async()=>{
+ const selection={section:"spell-2",fields:["spellname"]};
+ const tab={id:1,windowId:2,url:"https://app.roll20.net/editor/"};
+ const chromeApi={permissions:{contains:async()=>true},tabs:{query:async()=>[tab],get:async()=>tab}};
+ let scope;
+ const data={...snapshot,coverage:{status:"partial",selection,scalarConflicts:[],rowConflicts:[]},sections:{},repeated:{spells:{status:"not-observed",rows:[]}}};
+ const build=returned=>createReader({chromeApi,reader:{scan:async()=>({resolved:{candidateCount:1}}),read:async(_id,_first,_check,s)=>{scope=s;return returned}},identity:{targetMatches:()=>true},clock:()=>now,enabled:async()=>true});
+ assert.equal(validCommand({...command,selection},now),true);
+ assert.equal((await build(data)({...command,selection})).status,"ok");
+ assert.deepEqual(scope,selection);
+ assert.equal((await build(snapshot)({...command,selection})).status,"error");
+ assert.equal(validCommand({...command,selection:{section:"abilities",rowId:"x"}},now),false);
+ assert.equal(validCommand({...command,selection:{section:"spell-2",fields:["session_token"]}},now),false);
+});

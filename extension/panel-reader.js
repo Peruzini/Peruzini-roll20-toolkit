@@ -22,7 +22,7 @@ async function scan(tabId) {
   return {reports,resolved:PeruziniIdentity.resolve(reports)};
 }
 
-async function read(tabId,first,assertCurrent){
+async function read(tabId,first,assertCurrent,selection=null){
   const id=first?.resolved?.identity;
   if(!id)throw Error("Identidade não confirmada.");
   await assertCurrent();
@@ -31,14 +31,14 @@ async function read(tabId,first,assertCurrent){
   if(!match(second.resolved))throw Error("Alvo mudou durante a leitura.");
   await assertCurrent();
   const verified=second.resolved.identity;
-  const snapshots=await chrome.scripting.executeScript({target:{tabId,frameIds:[id.frameId]},func:(target)=>globalThis.PeruziniDetector.inspectDocument(document,target),args:[verified]});
+  const snapshots=await chrome.scripting.executeScript({target:{tabId,frameIds:[id.frameId]},func:(target,scope)=>globalThis.PeruziniDetector.inspectDocument(document,target,scope),args:[verified,selection?PeruziniExporter.detectorScope(selection):null]});
   const candidate=snapshots[0]?.result?.candidates?.[0];
   const third=await scan(tabId);
   if(!match(third.resolved))throw Error("Alvo mudou após leitura.");
   await assertCurrent();
   if(candidate&&!candidate.characterIds.length&&verified.frameName)candidate.characterIds=[verified.characterId];
   if(!Array.isArray(candidate?.fields))throw Error("Campos indisponíveis.");
-  return PeruziniExporter.assemble(candidate,second.resolved);
+  return PeruziniExporter.assemble(candidate,second.resolved,selection);
 }
 function plan(data,patch){
   switch(patch?.schemaVersion){

@@ -13,3 +13,28 @@ test("unobserved section distinguished",()=>assert.ok((()=>assemble(base,resolve
 test("conflict null",()=>assert.ok((()=>assemble({...base,fields:[...base.fields,{name:"attr_strength",value:"8"}]},resolved).sections.abilities.strength===null)()));
 test("wrong target rejected",()=>assert.ok((()=>{try{assemble({...base,characterIds:["other"]},resolved);return false}catch{return true}})()));
 test("unknown target rejected",()=>assert.ok((()=>{try{assemble(base,{status:"unknown"});return false}catch{return true}})()));
+
+test("select one spell level, row and field without unrelated values",()=>{
+ const selection={section:"spell-2",rowId:"row-d",fields:["spellname","spellprepared"]};
+ const snapshot={...base,fields:[...base.fields,{section:"spell-2",rowId:"row-d",name:"attr_spellname",value:"Aid"},{section:"spell-2",rowId:"row-d",name:"attr_spelldescription",value:"excluded"},{section:"spell-2",rowId:"row-e",name:"attr_spellname",value:"Silence"},{section:"spell-1",rowId:"row-f",name:"attr_spellname",value:"Bless"},{section:"spell-2",rowId:"row-d",name:"attr_spellprepared",value:{checked:false,value:"1"}}]};
+ const data=assemble(snapshot,resolved,selection);
+ assert.deepEqual(Object.keys(data.sections),[]);
+ assert.deepEqual(Object.keys(data.repeated),["spells"]);
+ const rows=data.repeated.spells.rows;assert.equal(rows.length,1);assert.equal(rows[0].rowId,"row-d");
+ assert.deepEqual(Object.keys(rows[0].fields).sort(),["spellname","spellprepared"]);
+ assert.deepEqual(data.coverage.selection,selection);
+ assert.equal(JSON.stringify(data).includes("excluded"),false);
+ const {validSelectedData}=require("../extension/read-selection.js");assert.ok(validSelectedData(data,selection));
+});
+test("scalar selection preserves null and conflicts; no unrelated groups",()=>{
+ const selection={section:"abilities",fields:["strength","dexterity"]};
+ const data=assemble({...base,fields:[...base.fields,{name:"attr_strength",value:"8"}]},resolved,selection);
+ assert.deepEqual(data.sections,{abilities:{strength:null,dexterity:null}});
+ assert.deepEqual(data.coverage.scalarConflicts,["strength"]);assert.deepEqual(data.repeated,{});
+ assert.deepEqual(require("../extension/exporter.js").detectorScope(selection),{scalarKeys:["strength","dexterity"]});
+});
+test("unobserved selected level is not represented as confirmed empty",()=>{
+ const data=assemble(base,resolved,{section:"spell-2"});
+ assert.deepEqual(data.repeated.spells,{status:"not-observed",rows:[]});
+ assert.equal(data.coverage.status,"partial");
+});

@@ -210,3 +210,28 @@ test('consumer diagnostics are distinct from heartbeat and accept only bounded c
  const status=(await call('tools/call',{name:'status_conexao'},env)).result.structuredContent;
  assert.equal(status.extensao_chrome,'conectada');assert.equal(status.fila.consumer,'not_observed');assert.equal(status.fila.consumerReport.state,'poll_failed');assert.equal(status.fila.consumerReport.httpStatus,503);
 });
+
+test("selective read scope is validated by MCP and server; receipt remains usable",async t=>{
+ const env=environment(t);
+ const {code}=await (await post(env,'issue',{}, {...identity,Origin:origin})).json();
+ const {deviceId,token}=await (await post(env,'pair',{code})).json();
+ const auth={...identity,Authorization:'Bearer '+token};
+ await post(env,'heartbeat',{deviceId},auth);
+ const target={campaignId:'fixture-game',characterId:'fixture-character'},selection={section:'spell-2',rowId:'row-a',fields:['spellname']};
+ const request=s=>call('tools/call',{name:'solicitar_leitura_ficha',arguments:{...target,selection:s}},env);
+ for(const invalid of [{section:'not-a-section'},{section:'profile',rowId:'row-a'},{section:'spell-2',fields:['spellname','spellname']},{section:'spell-2',fields:['token']},{section:'spell-2',script:'x'},null])assert.equal((await request(invalid)).error.code,-32602);
+ const queued=(await request(selection)).result.structuredContent;
+ assert.equal(queued.status,'queued');
+ const {command}=await (await post(env,'command-poll',{deviceId},auth)).json();
+ assert.deepEqual(command.selection,selection);assert.deepEqual(command.target,target);
+ const data={schemaVersion:'0.3.0',identity:target,coverage:{status:'partial',selection,scalarConflicts:[],rowConflicts:[]},sections:{},repeated:{spells:{status:'observed-partial',rows:[{rowId:'row-a',sourceSection:'spell-2',fields:{spellname:'Aid'},conflicts:[]}]}}};
+ const result={version:command.version,requestId:command.requestId,target,status:'ok',error:null,data};
+ const send=d=>post(env,'command-result',{deviceId,result:{...result,data:d}},auth);
+ assert.equal((await send({...data,sections:{currency:{gp:'10'}}})).status,400);
+ assert.equal((await send({...data,repeated:{spells:{...data.repeated.spells,rows:[{...data.repeated.spells.rows[0],sourceSection:'spell-1'}]}}})).status,400);
+ assert.equal((await send({...data,repeated:{spells:{...data.repeated.spells,rows:[{...data.repeated.spells.rows[0],fields:{spellname:'Aid',spelldescription:'excluded'}}]}}})).status,400);
+ assert.equal((await send(data)).status,200);
+ const collected=(await call('tools/call',{name:'obter_leitura_ficha',arguments:{requestId:queued.requestId}},env)).result.structuredContent;
+ assert.deepEqual(collected.result.data,data);
+ assert.equal((await call('tools/call',{name:'confirmar_consumo_resultado',arguments:{requestId:queued.requestId,receipt:collected.receipt}},env)).result.structuredContent.status,'acknowledged');
+});

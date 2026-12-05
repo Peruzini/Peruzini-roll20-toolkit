@@ -1,9 +1,5 @@
 (function(root){
 "use strict";
-function assemble(snapshot, resolved) {
-  if(resolved?.status!=="identified-candidate"||!resolved.identity||!snapshot) throw Error("Identidade ou ficha indisponível.");
-  const id=resolved.identity;
-  if(snapshot.characterIds?.length!==1||snapshot.characterIds[0]!==id.characterId||snapshot.characterNames?.length!==1||snapshot.characterNames[0]!==id.characterName) throw Error("Ficha mudou durante a leitura.");
   const mapping={
     profile:["character_name","class","level","race","background","alignment","experience"],
     abilities:["strength","dexterity","constitution","intelligence","wisdom","charisma","strength_mod","dexterity_mod","constitution_mod","intelligence_mod","wisdom_mod","charisma_mod"],
@@ -16,9 +12,18 @@ function assemble(snapshot, resolved) {
     biography:["backstory","other_proficiencies","other_traits","allies_and_organizations","treasure","age","height","weight","eyes","skin","hair"],
     notes:["equipment","features_and_traits"]
   };
+function detectorScope(selection){
+ if(Object.hasOwn(mapping,selection.section))return {scalarKeys:mapping[selection.section].filter(k=>!selection.fields||selection.fields.includes(k))};
+ return {section:selection.section,rowId:selection.rowId??null,fields:selection.fields??null};
+}
+function assemble(snapshot, resolved, selection=null) {
+  if(resolved?.status!=="identified-candidate"||!resolved.identity||!snapshot) throw Error("Identidade ou ficha indisponível.");
+  const id=resolved.identity;
+  if(snapshot.characterIds?.length!==1||snapshot.characterIds[0]!==id.characterId||snapshot.characterNames?.length!==1||snapshot.characterNames[0]!==id.characterName) throw Error("Ficha mudou durante a leitura.");
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
   const scalar=Object.create(null), conflicts=[];
-  const fields=Array.isArray(snapshot.fields)?snapshot.fields:[];
+  const scope=selection?detectorScope(selection):null;
+  const fields=(Array.isArray(snapshot.fields)?snapshot.fields:[]).filter(f=>!scope||(scope.scalarKeys?!f.section&&scope.scalarKeys.includes(f.name?.slice(5)):f.section===scope.section&&(!scope.rowId||f.rowId===scope.rowId)&&(!scope.fields||scope.fields.includes(f.name?.slice(5)))));
   for(const f of fields){
     if(f.section||!/^attr_[a-z0-9_]+$/i.test(f.name))continue;
     const k=f.name.slice(5);
@@ -27,7 +32,7 @@ function assemble(snapshot, resolved) {
     scalar[k]=f.value;
   }
   const sections={};
-  for(const [name,keys] of Object.entries(mapping)) sections[name]=Object.fromEntries(keys.map(k=>[k,conflicts.includes(k)||!Object.hasOwn(scalar,k)?null:scalar[k]]));
+  for(const [name,keys] of Object.entries(mapping)) if(!selection||selection.section===name)sections[name]=Object.fromEntries(keys.filter(k=>!scope||scope.scalarKeys?.includes(k)).map(k=>[k,conflicts.includes(k)||!Object.hasOwn(scalar,k)?null:scalar[k]]));
   const groups={attacks:new Map(),equipment:new Map(),spells:new Map(),features:new Map(),proficiencies:new Map(),resources:new Map()};
   const sectionMap={attack:"attacks",inventory:"equipment",traits:"features",proficiencies:"proficiencies",resource:"resources",spell:"spells"};
   const rowConflicts=[];
@@ -42,9 +47,9 @@ function assemble(snapshot, resolved) {
     else if(!row.conflicts.includes(name))row.fields[name]=f.value;
     groups[group].set(key,row);
   }
-  const repeated=Object.fromEntries(Object.entries(groups).map(([k,v])=>[k,{status:v.size?"observed-partial":"not-observed",rows:[...v.values()]}]));
-  return {schemaVersion:"0.3.0",system:"dnd5e-classic-candidate",identity:{campaignId:id.campaignId,characterId:id.characterId,characterName:id.characterName,campaignName:resolved.campaignName||null},coverage:{status:"partial",reason:"Somente campos DOM presentes; ausência não significa zero ou lista vazia confirmada.",scalarConflicts:conflicts,rowConflicts},sections,repeated};
+  const repeated=Object.fromEntries(Object.entries(groups).filter(([k])=>!selection||(!scope.scalarKeys&&k===(/^spell-/.test(selection.section)?'spells':sectionMap[selection.section]))).map(([k,v])=>[k,{status:v.size?"observed-partial":"not-observed",rows:[...v.values()]}]));
+  return {schemaVersion:"0.3.0",system:"dnd5e-classic-candidate",identity:{campaignId:id.campaignId,characterId:id.characterId,characterName:id.characterName,campaignName:resolved.campaignName||null},coverage:{status:"partial",reason:"Somente campos DOM presentes; ausência não significa zero ou lista vazia confirmada.",scalarConflicts:conflicts,rowConflicts,...(selection?{selection}: {})},sections,repeated};
 }
-const api={assemble};
+const api={assemble,detectorScope};
 if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniExporter=api;
 })(globalThis);

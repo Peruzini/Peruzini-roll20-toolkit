@@ -10,7 +10,7 @@
       return {status:"classic-candidate", reason:"Estrutura compatível; versão ainda não homologada."};
     return {status:"unknown", reason:"Evidência estrutural insuficiente.", missing};
   }
-  function inspectDocument(doc, expected = null) {
+  function inspectDocument(doc, expected = null, scope = null) {
     const visible = el => !!(el && el.getClientRects().length && doc.defaultView.getComputedStyle(el).visibility !== "hidden");
     const unique = values => [...new Set(values.map(v => String(v || "").trim()).filter(Boolean))];
     const attrs = (nodes, names) => unique(nodes.flatMap(node => names.map(name => node?.getAttribute(name))));
@@ -97,6 +97,10 @@
               section=group?.replace(/^repeating_/,"");
               if(!rowId||!section)return [];
             }
+          }
+          if(scope){
+            if(scope.scalarKeys){if(section||!scope.scalarKeys.includes(name.slice(5)))return [];}
+            else if(section!==scope.section||(scope.rowId&&rowId!==scope.rowId)||(scope.fields&&!scope.fields.includes(name.slice(5))))return [];
           }
           if(el.type==="radio"&&!el.checked)return [];
           const value=el.type==="checkbox"?{checked:el.checked,value:el.value}:el.multiple?Array.from(el.selectedOptions,o=>o.value):el.value;

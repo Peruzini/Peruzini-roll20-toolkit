@@ -1,6 +1,7 @@
 // Durable FIFO per authenticated device. Exactly one in-flight mutation; no re-delivery of claimed commands.
 // Results are repeat-readable for a bounded retention period; expiry is an explicit terminal outcome.
 import { validEdits, validRowAction } from './edit-contract.mjs';
+import { validSelection, validSelectedData } from './read-selection.mjs';
 const VERSION="r20-bridge-1",TTL=60000,RESULT_TTL=30*60000,MAX_BYTES=128*1024,MAX_RECORDS=128,MAX_PENDING=4,MAX_STATE_BYTES=1500000,READ_RESERVE=MAX_BYTES+8192,SMALL_RESERVE=8192;
 const id=x=>typeof x==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(x);
 const uuid=x=>typeof x==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(x);
@@ -54,7 +55,8 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
  const authenticate=async (deviceId,token)=>{if(!uuid(deviceId)||typeof token!=="string"||! /^[0-9a-f]{64}$/.test(token))throw fail("unauthorized");return {deviceId,tokenHash:await hash(token)};};
  const guard=(s,now,a)=>{const d=s.device;if(!d||d.id!==a.deviceId||d.tokenHash!==a.tokenHash||d.expiresAt<=now)throw fail("unauthorized");};
  return {
-  enqueue(owner,target,edits=null,rowAction=null){
+  enqueue(owner,target,edits=null,rowAction=null,selection=null){
+   if(selection!==null&&(!validSelection(selection)||edits!==null||rowAction!==null))throw fail("invalid_selection");
    if(!targetOk(target))throw fail("invalid_target");
    if(edits!==null&&!validEdits(edits)||rowAction!==null&&(!validRowAction(rowAction)||edits!==null))throw fail("invalid_edits");
    const requestId=makeId();if(!uuid(requestId))throw fail("invalid_request_id");
@@ -63,7 +65,7 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
     const list=records(s);if(list.filter(c=>c.phase!=="acknowledged").length>=MAX_RECORDS)throw fail("queue_capacity");
     if(list.filter(c=>!terminal(c)).length>=MAX_PENDING)throw fail("command_busy");
     if(list.some(c=>c.command.requestId===requestId))throw fail("invalid_request_id");
-    const command={version:VERSION,requestId,type:rowAction!==null?"manage_sheet_row":edits===null?"read_open_sheet":"edit_sheet_fields",target,...(edits===null?{}:{edits}),...(rowAction===null?{}:{rowAction}),issuedAt:now,expiresAt:now+(edits===null&&rowAction===null?TTL:120000)};
+    const command={version:VERSION,requestId,type:rowAction!==null?"manage_sheet_row":edits===null?"read_open_sheet":"edit_sheet_fields",target,...(edits===null?{}:{edits}),...(rowAction===null?{}:{rowAction}),...(selection===null?{}:{selection}),issuedAt:now,expiresAt:now+(edits===null&&rowAction===null?TTL:120000)};
     const next=withRecords(s,[...list,{phase:"queued",deviceId:d.id,command}]);
     const reserved=reservedBytes(records(next));
     if(bytes(next)+reserved>MAX_STATE_BYTES)throw fail("queue_capacity");
@@ -97,7 +99,7 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
       if(result.error!==null||!exact(d,["stage","persistenceConfirmed","action","section","rowId","beforeCount","afterCount"])||d.stage!=="native_row_change_observed"||d.persistenceConfirmed!==false||d.action!==a.action||d.section!==a.section||!id(d.rowId)||!Number.isSafeInteger(d.beforeCount)||!Number.isSafeInteger(d.afterCount)||d.beforeCount<0||d.afterCount<0||(a.action==="create"?d.afterCount!==d.beforeCount+1:d.rowId!==a.rowId||d.afterCount!==d.beforeCount-1))throw fail("invalid_result");
      }else if(cmd.type==="edit_sheet_fields"){
       if(result.error!==null||!exact(d,["stage","persistenceConfirmed","results"])||d.stage!=="native_input_observed"||d.persistenceConfirmed!==false||!Array.isArray(d.results)||d.results.length!==cmd.edits.length||d.results.some((v,i)=>!exact(v,["section","rowId","field","before","after","status"])||v.status!=="native_input_observed"||Object.keys(cmd.edits[i]).some(k=>JSON.stringify(v[k])!==JSON.stringify(cmd.edits[i][k]))))throw fail("invalid_result");
-     }else if(result.error!==null||!object(d)||d.schemaVersion!=="0.3.0"||d.identity?.campaignId!==cmd.target.campaignId||d.identity?.characterId!==cmd.target.characterId||d.coverage?.status!=="partial"||!object(d.sections)||!object(d.repeated)||new TextEncoder().encode(JSON.stringify(d)).byteLength>MAX_BYTES)throw fail("invalid_result");
+     }else if(result.error!==null||!object(d)||d.schemaVersion!=="0.3.0"||d.identity?.campaignId!==cmd.target.campaignId||d.identity?.characterId!==cmd.target.characterId||d.coverage?.status!=="partial"||!object(d.sections)||!object(d.repeated)||(cmd.selection?!validSelectedData(d,cmd.selection):Object.hasOwn(d.coverage,"selection"))||new TextEncoder().encode(JSON.stringify(d)).byteLength>MAX_BYTES)throw fail("invalid_result");
     }else if(result.data!==null||typeof result.error!=="string"||!result.error.length||result.error.length>200)throw fail("invalid_result");
     if(new TextEncoder().encode(JSON.stringify(result)).byteLength>MAX_BYTES+4096)throw fail("invalid_result");
     return {state:put({...s,device:{...s.device,lastResult:now}},{...c,phase:"completed",result,finishedAt:now,retainUntil:now+RESULT_TTL}),result:{accepted:true}};
