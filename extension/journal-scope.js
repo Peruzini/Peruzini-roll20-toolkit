@@ -2,7 +2,6 @@
 const CAMPAIGN="21274538",FOLDER="Peruzini NPC",MISSION="A Maldição de Porto Alvor";
 const id=x=>typeof x==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(x);
 const name=x=>typeof x==="string"&&x.length>0&&x.length<=160&&x.trim()===x&&!/[\u0000-\u001f]/.test(x);
-const excluded=x=>x.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().includes("besta branca");
 // Self-contained, read-only MAIN-world probe. No model setters, API calls,
 // credentials, attributes, handouts, token data or arbitrary DOM selectors.
 function inspectJournal(){
@@ -54,7 +53,6 @@ function inspectJournal(){
     if(names.length!==1)return fail("member_dom_name_unverified");
     const characterName=names[0].textContent.trim();
     if(!characterName.length||characterName.length>160||/[\u0000-\u001f]/.test(characterName))return fail("member_name");
-    if(characterName.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().includes("besta branca"))continue;
     members.push({characterId:row.getAttribute("data-itemid"),characterName});
    }
    return {state:"journal_preview",campaignId,folderName,missionFolderName,parentFolderId,folderId,members,...(!members.length?{diagnostics}: {})};
@@ -92,14 +90,13 @@ function inspectJournal(){
    if(typeof characterName!=="string"||characterName.trim()!==characterName||!characterName.length||characterName.length>160||/[\u0000-\u001f]/.test(characterName))return fail("member_name");
    if(archived===true||archived===1||archived==="1"||archived==="true")continue;
    if(archived!=null&&![false,0,"0","false",""].includes(archived))return fail("archive_state_unknown");
-   if(characterName.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().includes("besta branca"))continue;
    members.push({characterId,characterName});
   }
   return {state:"journal_preview",campaignId,folderName,missionFolderName,parentFolderId,folderId:folder.id,members};
  }catch{return fail("journal_schema_or_access");}
 }
 function validPreview(p){
- return !!p&&p.state==="journal_preview"&&p.campaignId===CAMPAIGN&&p.folderName===FOLDER&&p.missionFolderName===MISSION&&id(p.parentFolderId)&&id(p.folderId)&&p.parentFolderId!==p.folderId&&Array.isArray(p.members)&&p.members.length<=100&&new Set(p.members.map(x=>x.characterId)).size===p.members.length&&p.members.every(m=>m&&Object.keys(m).length===2&&id(m.characterId)&&name(m.characterName)&&!excluded(m.characterName));
+ return !!p&&p.state==="journal_preview"&&p.campaignId===CAMPAIGN&&p.folderName===FOLDER&&p.missionFolderName===MISSION&&id(p.parentFolderId)&&id(p.folderId)&&p.parentFolderId!==p.folderId&&Array.isArray(p.members)&&p.members.length<=100&&new Set(p.members.map(x=>x.characterId)).size===p.members.length&&p.members.every(m=>m&&Object.keys(m).length===2&&id(m.characterId)&&name(m.characterName));
 }
 function approve(preview,selectedIds,context,now,grantId){
  if(!validPreview(preview)||!Array.isArray(selectedIds)||!selectedIds.length||selectedIds.length>12||new Set(selectedIds).size!==selectedIds.length||!selectedIds.every(x=>id(x)&&preview.members.some(m=>m.characterId===x))||!Number.isSafeInteger(context?.tabId)||!Number.isSafeInteger(context?.windowId)||typeof context.url!=="string"||!Number.isSafeInteger(now)||!id(grantId))throw Error("journal_selection_invalid");
@@ -109,7 +106,7 @@ function approve(preview,selectedIds,context,now,grantId){
 function permits(grant,preview,target,context,now){
  if(!grant||!validPreview(preview)||grant.campaignId!==CAMPAIGN||grant.folderId!==preview.folderId||grant.parentFolderId!==preview.parentFolderId||!Number.isSafeInteger(now)||now>=grant.expiresAt||!context||context.tabId!==grant.context?.tabId||context.windowId!==grant.context?.windowId||context.url!==grant.context?.url||target?.campaignId!==CAMPAIGN)return false;
  const approved=grant.members?.find(m=>m.characterId===target.characterId);
- return !!approved&&preview.members.some(m=>m.characterId===approved.characterId&&m.characterName===approved.characterName&&!excluded(m.characterName));
+ return !!approved&&preview.members.some(m=>m.characterId===approved.characterId&&m.characterName===approved.characterName);
 }
 async function preview({chromeApi,enabled}){
  const fail=reason=>({state:"journal_blocked",reason});

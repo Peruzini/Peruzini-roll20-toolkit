@@ -9,8 +9,8 @@ function scan({campaignId=CAMPAIGN,tree=[{n:"Outside",id:"otherfolder",i:["other
  const result=vm.runInNewContext("("+inspectJournal.toString()+")()",{campaign_id:campaignId,d20});
  return {result:JSON.parse(JSON.stringify(result)),calls};
 }
-test("10A inventory only direct characters in exact folder, excluding archived and white beast",()=>{
- const {result,calls}=scan();assert.ok(validPreview(result));assert.deepEqual(result.members,[{characterId:"polvo",characterName:"Polvo gigante"},{characterId:"shark",characterName:"Tubarão costeiro"}]);assert.deepEqual(calls,["polvo","shark","archived","white","handout"]);assert.ok(!JSON.stringify(result).includes("Other PC"));
+test("10A inventory only direct characters in exact folder, including white beast, excluding archived",()=>{
+ const {result,calls}=scan();assert.ok(validPreview(result));assert.deepEqual(result.members,[{characterId:"polvo",characterName:"Polvo gigante"},{characterId:"shark",characterName:"Tubarão costeiro"},{characterId:"white",characterName:"Grande Besta Branca"}]);assert.deepEqual(calls,["polvo","shark","archived","white","handout"]);assert.ok(!JSON.stringify(result).includes("Other PC"));
 });
 test("10A no member lookup for wrong campaign, ambiguous or absent folder",()=>{
  for(const o of [{campaignId:"other"},{tree:[target,{...target,id:"another"}]},{tree:[]},{tree:[{...target,i:[{...mission,i:["polvo","polvo"]}]}]}]){const x=scan(o);assert.equal(x.result.state,"journal_blocked");assert.deepEqual(x.calls,[]);}
@@ -20,7 +20,7 @@ test("10A scope grant explicitly selects IDs and fails closed when membership or
  const g=approve(p,["shark"],context,now,"grant-a"),t={campaignId:CAMPAIGN,characterId:"shark"};
  assert.equal(permits(g,p,t,context,now),true);
  for(const [q,u,c,n] of [[p,{...t,characterId:"polvo"},context,now],[p,{...t,campaignId:"other"},context,now],[p,t,{...context,tabId:2},now],[p,t,context,g.expiresAt],[{...p,folderId:"changed"},t,context,now],[{...p,members:[]},t,context,now],[{...p,members:p.members.map(m=>m.characterId==="shark"?{...m,characterName:"Changed"}:m)},t,context,now]])assert.equal(permits(g,q,u,c,n),false);
- for(const ids of [[],["white"],["shark","shark"],["other"]])assert.throws(()=>approve(p,ids,context,now,"grant-a"));
+ for(const ids of [[],["shark","shark"],["other"]])assert.throws(()=>approve(p,ids,context,now,"grant-a"));
 });
 test("10A live preview enforces enable, exact editor, frame and context without clicks",async()=>{
  const p=scan().result,tab={id:1,windowId:2,url:"https://app.roll20.net/editor/"};
@@ -50,13 +50,15 @@ function domScan(opts={}){
  return JSON.parse(JSON.stringify(result));
 }
 test("10D1 rendered Journal inventory works without d20, only visible typed direct children",()=>{
- const p=domScan();assert.ok(validPreview(p));assert.deepEqual(p.members,[{characterId:"polvo",characterName:"Polvo gigante"}]);assert.equal(p.folderId,"mission-npc");assert.equal(p.parentFolderId,"folder-npc");
+ const p=domScan();assert.ok(validPreview(p));assert.deepEqual(p.members,[{characterId:"polvo",characterName:"Polvo gigante"},{characterId:"white",characterName:"Grande Besta Branca"}]);assert.equal(p.folderId,"mission-npc");assert.equal(p.parentFolderId,"folder-npc");
 });
 test("10D1 DOM fallback rejects collapsed, hidden, ambiguous and wrong campaign without model access",()=>{
  for(const [o,reason] of [[{collapsed:true},"folder_expand_required"],[{hideRoot:true},"journal_not_visible"],[{duplicate:true},"folder_ambiguous"],[{duplicateId:true},"member_schema"],[{wrongCampaign:true},"campaign_mismatch"]])assert.equal(domScan(o).reason,reason);
 });
 
-test("10D2 nested typed marker within direct list wrapper",()=>{const p=domScan({wrapper:true});assert.ok(validPreview(p));assert.deepEqual(p.members,[{characterId:"polvo",characterName:"Polvo gigante"}]);});
+test("10D2 nested typed marker within direct list wrapper",()=>{const p=domScan({wrapper:true});assert.ok(validPreview(p));assert.deepEqual(p.members,[{characterId:"polvo",characterName:"Polvo gigante"},{characterId:"white",characterName:"Grande Besta Branca"}]);});
 test("10D2 untyped item markers remain excluded and report structural evidence",()=>{const p=domScan({untyped:true});assert.ok(validPreview(p));assert.equal(p.members.length,0);assert.ok(p.diagnostics.itemMarkers>0);assert.equal(p.diagnostics.typedCharacters,0);assert.ok(p.diagnostics.shapes.every(s=>typeof s.tag==="string"));});
 
-test("10D3 exact Porto Alvor child only, sibling excluded, collapsed or missing mission blocked",()=>{const p=domScan();assert.ok(validPreview(p));assert.equal(p.missionFolderName,MISSION);assert.deepEqual(p.members,[{characterId:"polvo",characterName:"Polvo gigante"}]);for(const [o,reason] of [[{missionCollapsed:true},"mission_folder_expand_required"],[{missingMission:true},"mission_folder_absent"],[{duplicateMission:true},"mission_folder_ambiguous"]])assert.equal(domScan(o).reason,reason);const g=approve(p,["polvo"],{tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},1000,"grant-a");assert.equal(permits(g,{...p,parentFolderId:"changed"},{campaignId:CAMPAIGN,characterId:"polvo"},g.context,1001),false);});
+test("10D3 exact Porto Alvor child only, sibling excluded, collapsed or missing mission blocked",()=>{const p=domScan();assert.ok(validPreview(p));assert.equal(p.missionFolderName,MISSION);assert.deepEqual(p.members,[{characterId:"polvo",characterName:"Polvo gigante"},{characterId:"white",characterName:"Grande Besta Branca"}]);for(const [o,reason] of [[{missionCollapsed:true},"mission_folder_expand_required"],[{missingMission:true},"mission_folder_absent"],[{duplicateMission:true},"mission_folder_ambiguous"]])assert.equal(domScan(o).reason,reason);const g=approve(p,["polvo"],{tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},1000,"grant-a");assert.equal(permits(g,{...p,parentFolderId:"changed"},{campaignId:CAMPAIGN,characterId:"polvo"},g.context,1001),false);});
+
+ test("10G6B white beast requires explicit selection like every other NPC; scope remains exact",()=>{for(const p of [scan().result,domScan()]){const context={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},t={campaignId:CAMPAIGN,characterId:"white"},g=approve(p,["white"],context,1000,"grant-white");assert.equal(permits(g,p,t,context,1001),true);assert.equal(permits(approve(p,["polvo"],context,1000,"grant-other"),p,t,context,1001),false);assert.equal(permits(g,{...p,members:p.members.filter(x=>x.characterId!=="white")},t,context,1001),false);assert.equal(permits(g,p,{...t,campaignId:"other"},context,1001),false);assert.equal(permits(g,p,t,context,g.expiresAt),false);}});
