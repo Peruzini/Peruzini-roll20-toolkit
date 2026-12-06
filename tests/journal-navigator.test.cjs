@@ -20,7 +20,7 @@ function fixture(opts={}){
   return [{frameId:0,result:{state,reason}}];
  }}};
  const reader={scan:async()=>({resolved:open&&sheetActive?{status:"identified-candidate",candidateCount:1,identity:{...target,characterId:opts.wrongIdentity?"foreign":"npc-a",characterName:member.characterName,sheetMode:opts.pc?"pc":"npc"}}:{status:"unknown",candidateCount:opts.preexisting?1:0}}),read:async(_t,_s,check)=>{await check();reads++;if(opts.readThrow)throw Error("Campos indisponíveis.");return reads===2&&opts.changed?{...snap,sections:{npcCombat:{npc_ac:"13"}}}:snap}};
- const nav=createNavigator({chromeApi,reader,identity:{targetMatches:(s,t)=>s.identity?.campaignId===t.campaignId&&s.identity?.characterId===t.characterId},enabled:async()=>true,grantCurrent:async()=>!opts.revoke||++checks<opts.revoke,clock:()=>now,sleep:async()=>{},nonce:()=>"token-"+(++token),inventory:async()=>opts.moved?{...p,members:[]}:p});
+ const nav=createNavigator({chromeApi,reader,identity:{targetMatches:(s,t)=>s.identity?.campaignId===t.campaignId&&s.identity?.characterId===t.characterId},enabled:async()=>true,grantCurrent:async()=>!opts.revoke||++checks<opts.revoke,clock:()=>now,sleep:async()=>{},nonce:()=>"token-"+(++token),inventory:async()=>opts.moved?{...p,members:[]}:p,scopeCheck:opts.scopeCheck??null});
  return {nav,calls,reads:()=>reads};
 }
 test("10B two exact native opens, identity reads and closes prove equal reopened data",async()=>{
@@ -111,3 +111,5 @@ test("10G6 failure to close a verified operation is not reported as success",asy
  const f=fixture({closeThrow:true});const r=await f.nav.roundTrip(grant,target,async()=>({status:"ok",data:{}}));
  assert.equal(r.state,"blocked");assert.equal(r.reason,"frame_removed");assert.equal(r.recoveryRequired,true);assert.equal(f.reads(),0);assert.equal(f.calls.filter(x=>x==="open").length,1);
 });
+
+test("11B injected folder policy permits only verified NPC mode; PC never reaches operation",async()=>{for(const [pc,allow] of [[true,true],[false,false],[false,true]]){const f=fixture({pc,scopeCheck:async()=>allow});let n=0;const r=await f.nav.roundTrip(grant,target,async()=>{n++;return {status:"ok",data:{}}});assert.equal(n,!pc&&allow?1:0);assert.equal(r.state,!pc&&allow?"verified":"blocked");}});

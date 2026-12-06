@@ -31,7 +31,7 @@ test("10A live preview enforces enable, exact editor, frame and context without 
  }
 });
 
-function domScan(opts={}){
+function domScan(opts={},probe=inspectJournal){
  const node=(tagName,classes,attrs={},textContent="",parent=null)=>{
   const n={tagName,children:[],parentElement:parent,isConnected:true,textContent,classList:Object.assign([...classes],{contains:x=>classes.includes(x)}),getAttribute:k=>attrs[k]??null,getClientRects:()=>n.hidden?[]:[{}],matches(s){return s==="#journalfolderroot"?attrs.id==="journalfolderroot":s==="[data-globalfolderid]"?!!attrs["data-globalfolderid"]:s==="[data-itemid]"?!!attrs["data-itemid"]:s==="li.dd-folder[data-globalfolderid]"?tagName==="LI"&&classes.includes("dd-folder")&&!!attrs["data-globalfolderid"]:s==="li.character[data-itemid]"?tagName==="LI"&&classes.includes("character")&&!!attrs["data-itemid"]:s===".name"?classes.includes("name"):false},closest(s){for(let p=n;p;p=p.parentElement)if(p.matches(s))return p;return null},querySelectorAll(s){return n.children.flatMap(c=>[...(c.matches(s)?[c]:[]),...c.querySelectorAll(s)])}};
   if(parent)parent.children.push(n);return n;
@@ -46,7 +46,7 @@ function domScan(opts={}){
  const sub=node("LI",["dd-folder"],{"data-globalfolderid":"nested"},"",l);node("DIV",["dd-content"],{},"Nested",sub);const sublist=node("OL",["dd-list"],{},"",sub);make(sublist,"nested-npc","Other NPC");
  const other=node("LI",["dd-folder"],{"data-globalfolderid":"other"},"",r);node("DIV",["dd-content"],{},opts.duplicate?FOLDER:"Outside",other);const otherList=node("OL",["dd-list"],{},"",other);make(otherList,"pc","Other PC");
  if(opts.duplicateId)make(l,"polvo","Duplicate");if(opts.hideRoot)r.hidden=true;
- const result=vm.runInNewContext("("+inspectJournal.toString()+")()",{campaign_id:opts.wrongCampaign?"wrong":CAMPAIGN,document:doc,getComputedStyle:()=>({visibility:"visible",display:"block"})});
+ const result=vm.runInNewContext("("+probe.toString()+")()",{campaign_id:opts.wrongCampaign?"wrong":CAMPAIGN,document:doc,getComputedStyle:()=>({visibility:"visible",display:"block"})});
  return JSON.parse(JSON.stringify(result));
 }
 test("10D1 rendered Journal inventory works without d20, only visible typed direct children",()=>{
@@ -62,3 +62,5 @@ test("10D2 untyped item markers remain excluded and report structural evidence",
 test("10D3 exact Porto Alvor child only, sibling excluded, collapsed or missing mission blocked",()=>{const p=domScan();assert.ok(validPreview(p));assert.equal(p.missionFolderName,MISSION);assert.deepEqual(p.members,[{characterId:"polvo",characterName:"Polvo gigante"},{characterId:"white",characterName:"Grande Besta Branca"}]);for(const [o,reason] of [[{missionCollapsed:true},"mission_folder_expand_required"],[{missingMission:true},"mission_folder_absent"],[{duplicateMission:true},"mission_folder_ambiguous"]])assert.equal(domScan(o).reason,reason);const g=approve(p,["polvo"],{tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},1000,"grant-a");assert.equal(permits(g,{...p,parentFolderId:"changed"},{campaignId:CAMPAIGN,characterId:"polvo"},g.context,1001),false);});
 
  test("10G6B white beast requires explicit selection like every other NPC; scope remains exact",()=>{for(const p of [scan().result,domScan()]){const context={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},t={campaignId:CAMPAIGN,characterId:"white"},g=approve(p,["white"],context,1000,"grant-white");assert.equal(permits(g,p,t,context,1001),true);assert.equal(permits(approve(p,["polvo"],context,1000,"grant-other"),p,t,context,1001),false);assert.equal(permits(g,{...p,members:p.members.filter(x=>x.characterId!=="white")},t,context,1001),false);assert.equal(permits(g,p,{...t,campaignId:"other"},context,1001),false);assert.equal(permits(g,p,t,context,g.expiresAt),false);}});
+
+test("11B root inventory traverses sibling missions and nested folders but excludes other roots, archived, hidden and handouts",()=>{const {inspectRoot,validPreview}=require("../extension/npc-folder-policy.js");const p=domScan({},inspectRoot);assert.ok(validPreview(p));assert.equal(p.rootId,"folder-npc");assert.deepEqual(p.members.map(m=>[m.characterId,m.folderId]).sort(),[["nested-npc","nested"],["polvo","mission-npc"],["trilhos-npc","trilhos"],["white","mission-npc"]]);assert.equal(domScan({collapsed:true},inspectRoot).members.length,0);assert.equal(domScan({duplicate:true},inspectRoot).state,"folder_blocked");assert.equal(domScan({wrongCampaign:true},inspectRoot).state,"folder_blocked");assert.equal(domScan({duplicateId:true},inspectRoot).state,"folder_blocked");});

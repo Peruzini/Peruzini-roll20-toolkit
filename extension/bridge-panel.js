@@ -26,7 +26,7 @@
  const selectedMembers=()=>members.filter(m=>boxes.get(m.characterId)?.checked===true);
  const updateSelection=()=>{const n=selectedMembers().length;approve.textContent="Autorizar lote selecionado ("+n+"/12)";approve.disabled=journalBusy||n===0||n>12;if(adopt)adopt.disabled=journalBusy||n!==1;};
  const setJournalBusy=v=>{journalBusy=v;journal.disabled=v;for(const b of boxes.values())b.disabled=v;updateSelection();};
- const show=p=>{journalOutput.textContent=p?.state==="journal_adopt_approved"?"Conferência da ficha aberta autorizada (somente leitura; fechar, reabrir e fechar).":p?.state==="journal_approved"?"Lote autorizado: "+p.count+" fichas até "+new Date(p.expiresAt).toLocaleTimeString():String(p?.state||"indisponível")+(p?.reason?" — "+p.reason:"");if(p?.diagnostic)journalOutput.textContent+="\nDiagnóstico da última navegação: "+JSON.stringify(p.diagnostic,null,2)};
+ const show=p=>{journalOutput.textContent=p?.state==="npc_folder_approved"?"Peruzini NPC autorizado até revogação.":p?.state==="npc_folder_revoked"?"Autorização persistente revogada.":p?.state==="journal_adopt_approved"?"Conferência da ficha aberta autorizada (somente leitura; fechar, reabrir e fechar).":p?.state==="journal_approved"?"Lote autorizado: "+p.count+" fichas até "+new Date(p.expiresAt).toLocaleTimeString():String(p?.state||"indisponível")+(p?.reason?" — "+p.reason:"");if(p?.diagnostic)journalOutput.textContent+="\nDiagnóstico da última navegação: "+JSON.stringify(p.diagnostic,null,2)};
  if(journal&&list&&approve&&cancel&&recover&&batchStatus){
   journal.addEventListener("click",async()=>{
    if(journalBusy)return;members=[];boxes.clear();list.replaceChildren();setJournalBusy(true);

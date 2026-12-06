@@ -48,7 +48,7 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  let epoch=0;
  const get=async()=>{const g=(await store.get(KEY))[KEY];return validGrant(g)?g:null};
  const access=async()=>await enabled()&&await chromeApi.permissions.contains({origins:["https://app.roll20.net/*"],permissions:["debugger"]});
- async function scan(){
+ async function scan(){try{
   if(!await access())return null;
   const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>{try{const u=new URL(t.url);return u.origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(u.pathname)}catch{return false}});
   if(tabs.length!==1||!tabs[0].active)return null;
@@ -57,7 +57,7 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
   const p=r.length===1&&r[0].frameId===0?r[0].result:null,live=await chromeApi.tabs.get(t.id);
   if(!validPreview(p)||!live.active||live.id!==t.id||live.windowId!==t.windowId||live.url!==t.url||!await access())return null;
   return {p,context};
- }
+ }catch{return null}}
  const same=(a,b)=>!!a&&!!b&&a.grantId===b.grantId&&a.rootId===b.rootId&&a.campaignId===b.campaignId&&a.approvedAt===b.approvedAt;
  const revoke=async()=>{epoch++;await store.remove(KEY);return {state:"npc_folder_revoked"}};
  const approve=async()=>{

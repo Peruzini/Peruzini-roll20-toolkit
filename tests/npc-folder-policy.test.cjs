@@ -1,0 +1,35 @@
+const test=require("node:test"),assert=require("node:assert/strict");
+const {createPolicy,KEY,FLIGHT}=require("../extension/npc-folder-policy.js");
+const {createController}=require("../extension/journal-batch.js");
+const campaignId="21274538",npc={campaignId,characterId:"npc-a"},pc={campaignId,characterId:"pc-a"};
+const member={characterId:npc.characterId,characterName:"NPC A",folderId:"mission-a"};
+function fixture(){
+ let time=1000,enabled=true,permission=true,preview={state:"folder_preview",campaignId,rootId:"root-a",members:[member]},tab={id:1,windowId:2,url:"https://app.roll20.net/editor/",active:true},counter=0;
+ const local={},session={},storage=db=>({get:async k=>({[k]:db[k]}),set:async o=>Object.assign(db,o),remove:async k=>delete db[k]});
+ const chromeApi={storage:{local:storage(local),session:storage(session)},permissions:{contains:async()=>permission},tabs:{query:async()=>[tab],get:async()=>tab},scripting:{executeScript:async()=>[{frameId:0,result:true}]}};
+ const make=()=>createPolicy({chromeApi,enabled:async()=>enabled,clock:()=>time,nonce:()=>"grant-"+(++counter),probe:async()=>[{frameId:0,result:preview}]});
+ return {local,session,chromeApi,make,now:()=>time,advance:n=>time+=n,move:m=>{preview={...preview,members:m}},replaceRoot:()=>{preview={...preview,rootId:"root-b"}},disable:()=>{enabled=false},deny:()=>{permission=false},changeTab:()=>{tab={...tab,id:3}},setInactive:()=>{tab={...tab,active:false}}};
+}
+test("11B one local approval survives worker restart and 30-minute boundary, resolves only current descendants",async()=>{
+ const f=fixture(),p=f.make();assert.equal(await p.resolve(npc,2000),null);assert.equal((await p.approve()).state,"npc_folder_approved");assert.ok(f.local[KEY]);f.advance(31*60000);const q=f.make(),g=await q.resolve(npc,f.now()+60000);assert.equal(g.folderId,"mission-a");assert.equal(await q.verify(g,npc),true);assert.equal(await q.resolve(pc,f.now()+60000),null);assert.equal(await q.resolve({...npc,campaignId:"other"},f.now()+60000),null);f.move([{...member,folderId:"mission-b"}]);assert.equal(await q.verify(g,npc),false);assert.equal((await q.resolve(npc,f.now()+60000)).folderId,"mission-b");
+});
+test("11B revocation, root replacement, disabled permission and inactive context stop automatic grants",async()=>{
+ for(const change of [f=>f.replaceRoot(),f=>f.disable(),f=>f.deny(),f=>f.setInactive(),f=>f.move([])]){const f=fixture(),p=f.make();await p.approve();const g=await p.resolve(npc,2000);change(f);assert.equal(await p.verify(g,npc),false);assert.equal(await p.resolve(npc,2000),null);}
+ const f=fixture(),p=f.make();await p.approve();const g=await p.resolve(npc,2000);await p.revoke();assert.equal(await p.current(g),false);assert.equal(f.local[KEY],undefined);
+});
+test("11B current operation binds tab and deadline while future commands can use reopened editor",async()=>{
+ const f=fixture(),p=f.make();await p.approve();const g=await p.resolve(npc,2000);f.changeTab();assert.equal(await p.verify(g,npc),false);assert.equal((await p.resolve(npc,2000)).context.tabId,3);f.advance(1001);assert.equal(await p.resolve(npc,2000),null);
+});
+test("11B durable flight survives worker restart and revoke without automatic retry",async()=>{
+ const f=fixture(),p=f.make();await p.approve();const g=await p.resolve(npc,2000);assert.equal(await p.begin(g,"req",npc),true);assert.ok(f.local[FLIGHT]);const q=f.make();assert.equal((await q.flight()).requestId,"req");assert.equal(await q.begin(g,"retry",npc),false);await q.revoke();assert.ok(await q.flight());assert.equal((await q.approve()).reason,"recovery_required");assert.equal(await q.recoveryScope(await q.flight()),true);await q.clearFlight();assert.equal(await q.flight(),null);
+});
+test("11B integration: persistent NPC commands arm only verified target; manual PC remains explicit; failure preserves lock",async()=>{
+ const f=fixture(),policy=f.make(),calls=[];let ctl,activeTarget,fail=false;
+ const writer={clear:async()=>{},arm:async()=>{calls.push("arm");assert.equal(await ctl.authorize(activeTarget),true);return {state:"write_enabled"}}};
+ const result={status:"ok",data:{persistenceConfirmed:false}};
+ ctl=createController({chromeApi:f.chromeApi,enabled:async()=>true,writer,manualExecute:async c=>{calls.push("execute:"+c.target.characterId);return result},folderPolicy:policy,clock:f.now,navigatorFactory:(current,verify)=>({roundTrip:async(g,t,op)=>{activeTarget=t;calls.push("open");assert.equal(await current(g),true);assert.equal(await verify(g,t),true);assert.equal(await ctl.authorize(pc),false);const r=await op(async()=>{assert.equal(await verify(g,t),true)});return fail?{state:"blocked",reason:"close_unconfirmed",recoveryRequired:true}:{state:"verified",result:r}}})});
+ const command={version:"r20-bridge-1",requestId:"req",type:"edit_sheet_fields",target:npc,expiresAt:2000,edits:[{section:null,rowId:null,field:"npc_senses",before:"",after:"12"}]};
+ assert.equal((await ctl.approveFolder()).state,"npc_folder_approved");assert.deepEqual(await ctl.execute(command),result);assert.deepEqual(await ctl.execute({...command,requestId:"second"}),result);assert.equal(calls.filter(x=>x==="open").length,2);assert.equal(await policy.flight(),null);
+ assert.deepEqual(await ctl.execute({...command,target:pc}),result);assert.equal(calls.filter(x=>x==="open").length,2);assert.equal(calls.filter(x=>x==="arm").length,2);assert.equal(await ctl.authorize(pc),true);
+ await ctl.cancel();assert.equal((await ctl.folderStatus()).state,"npc_folder_approved");fail=true;assert.equal((await ctl.execute(command)).status,"error");assert.ok(await policy.flight());assert.equal((await ctl.execute(command)).error,"journal_recovery_required");assert.equal((await ctl.folderStatus()).state,"npc_folder_approved");await ctl.revokeFolder();assert.equal((await ctl.folderStatus()).state,"npc_folder_idle");assert.ok(await policy.flight());assert.equal((await ctl.recover()).state,"journal_idle");assert.equal(await policy.flight(),null);
+});
