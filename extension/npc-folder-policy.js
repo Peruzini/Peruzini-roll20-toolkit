@@ -130,7 +130,14 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
   if(query.snapshot&&query.snapshot!==digest||query.offset>entries.length||!same(g,await get())||await flight())return null;
   const observedAt=clock();return {campaignId:CAMPAIGN,rootId:g.rootId,folderName:FOLDER,snapshot:digest,offset:query.offset,limit:query.limit,total:entries.length,entries:entries.slice(query.offset,query.offset+query.limit),observedAt,expiresAt:observedAt+120000};
  };
- const verifyPage=async d=>{if(!d||d.expiresAt<=clock()||d.observedAt>clock())return false;const fresh=await page({offset:d.offset,limit:d.limit,snapshot:d.snapshot},d.expiresAt,false);return !!fresh&&fresh.rootId===d.rootId&&fresh.total===d.total&&JSON.stringify(fresh.entries)===JSON.stringify(d.entries)};
+ // Chrome storage may reorder object keys on serialization. Compare exact
+ // field values, not insertion order. Retain snapshot, freshness, root,
+ // scope, grant and live-tree checks; no expansion during submission.
+ const verifyPage=async d=>{
+  if(!d||d.campaignId!==CAMPAIGN||d.folderName!==FOLDER||!Number.isSafeInteger(d.expiresAt)||!Number.isSafeInteger(d.observedAt)||d.expiresAt!==d.observedAt+120000||d.expiresAt<=clock()||d.observedAt>clock()||!Array.isArray(d.entries))return false;
+  const fresh=await page({offset:d.offset,limit:d.limit,snapshot:d.snapshot},d.expiresAt,false);
+  return !!fresh&&fresh.rootId===d.rootId&&fresh.snapshot===d.snapshot&&fresh.total===d.total&&fresh.entries.length===d.entries.length&&fresh.entries.every((e,i)=>{const x=d.entries[i];return !!x&&Object.keys(x).length===4&&["kind","id","name","parentFolderId"].every(k=>Object.hasOwn(x,k)&&x[k]===e[k]);});
+ };
  const prepareCreation=async(q,deadline)=>{
   if(await flight()||clock()>=deadline)return null;const g=await get();if(!g)return null;
   const s=await expandTree(g,deadline);if(!s||s.p.collapsed.length||!s.p.folders.some(f=>f.folderId===q.parentFolderId)||!same(g,await get()))return null;
