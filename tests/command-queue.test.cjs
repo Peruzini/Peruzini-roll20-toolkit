@@ -167,3 +167,15 @@ test("11E composite command is durable, target-bound and deduplicated; result is
  for(const bad of [{...data,scalarCount:2},{...data,persistenceConfirmed:true},{...data,rows:[]}])await assert.rejects(()=>c.submit("owner",deviceId,token,{...result,data:bad}),e=>e.code==="invalid_result");
  await c.submit("owner",deviceId,token,result);assert.equal((await c.collect("owner",op)).status,"not_available");assert.deepEqual((await c.collect("owner",op,"write")).result.data,data);
 });
+
+test("11F group queue uses dedicated target, deduplicates and accepts precise partial outcomes",async()=>{
+ const {channel:c}=await setup(),t={campaignId:"21274538",characterId:"npc-group"},op="12345678-abcd-1234-abcd-123456789abc",p={models:[{modelId:"guard",spec:{fields:{npc_ac:"14"},rows:[]}}],members:[{kind:"create",modelId:"guard",parentFolderId:"mission",name:"Guarda A"},{kind:"create",modelId:"guard",parentFolderId:"mission",name:"Guarda B"}]};
+ await assert.rejects(()=>c.enqueue("owner",t),e=>e.code==="invalid_target");
+ await assert.rejects(()=>c.enqueue("owner",target,null,null,null,null,op,false,null,null,null,p),e=>e.code==="invalid_target");
+ const q=await c.enqueue("owner",t,null,null,null,null,op,false,null,null,null,p);assert.equal(q.requestId,op);assert.equal((await c.enqueue("owner",t,null,null,null,null,op,false,null,null,null,p)).duplicate,true);
+ await assert.rejects(()=>c.enqueue("owner",t,null,null,null,null,op,false,null,null,null,{...p,members:p.members.slice(0,1)}),e=>e.code==="operation_conflict");
+ const {command}=await c.poll("owner",deviceId,token);assert.equal(command.type,"manage_npc_group");assert.equal(command.expiresAt-command.issuedAt,240000);
+ const data={stage:"native_npc_group_observed",outcome:"partial",persistenceConfirmed:false,mutationPossible:true,members:[{index:0,kind:"create",characterId:"new",status:"uncertain",error:"native_write_failed"},{index:1,kind:"create",characterId:null,status:"not_attempted",error:null}]},result={version:command.version,requestId:op,target:t,status:"ok",data,error:null};
+ for(const bad of [{...data,mutationPossible:false},{...data,outcome:"complete"},{...data,members:data.members.slice(0,1)}])await assert.rejects(()=>c.submit("owner",deviceId,token,{...result,data:bad}),e=>e.code==="invalid_result");
+ await c.submit("owner",deviceId,token,result);assert.deepEqual((await c.collect("owner",op,"write")).result.data,data);
+});

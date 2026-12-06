@@ -23,6 +23,7 @@ function modelFromSnapshot(d){
    for(const k of rowFields){if(r.conflicts?.includes(k))throw Error("template_row_conflict");const v=val(r.fields?.[k]);if(v!==null)out[k]=v;}
    if(typeof out.name!=="string"||!out.name.trim()||typeof out.description!=="string")throw Error("template_row_unobserved");
    if(out.attack_flag===true&&["attack_type","attack_range","attack_tohit","attack_target","attack_damage","attack_damagetype"].some(k=>typeof out[k]!=="string"))throw Error("template_attack_unobserved");
+   if(out.attack_flag!==true)for(const k of rowFields.filter(k=>k.startsWith("attack_")&&k!=="attack_flag"))delete out[k];
    rows.push({section,fields:out});
   }
  }

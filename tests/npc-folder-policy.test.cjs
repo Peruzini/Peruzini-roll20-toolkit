@@ -54,3 +54,7 @@ test("11E composite commands require persistent grant, run exactly one native se
  const c={version:"r20-bridge-1",requestId:"12345678-abcd-1234-abcd-123456789abc",type:"build_npc_sheet",target:npc,issuedAt:1000,expiresAt:2000,buildSpec:{fields:{npc_ac:"14"},rows:[]}};
  assert.equal((await ctl.execute(c)).error,"npc_build_scope_blocked");await ctl.approveFolder();assert.equal((await ctl.execute({...c,target:pc})).error,"npc_build_scope_blocked");assert.deepEqual(calls,[]);assert.deepEqual(await ctl.execute(c),result);assert.deepEqual(calls,["open","arm","build","close"]);assert.equal(await policy.flight(),null);
 });
+
+test("11F group lock survives worker restart, tracks progress and can be recovered without automatic replay",async()=>{
+ const f=fixture(),p=f.make();assert.equal(await p.prepareGroup("group",2000),null);await p.approve();const s=await p.prepareGroup("group",2000);assert.ok(s);assert.equal(await p.beginGroup(s),true);assert.equal(await p.groupCurrent(s),true);await p.checkpointGroup(s,[{index:0,kind:"create",characterId:"new",status:"complete",error:null}]);const q=f.make();assert.equal((await q.groupFlight()).progress[0].characterId,"new");assert.equal(await q.prepareGroup("other",2000),null);await q.revoke();assert.equal(await q.groupCurrent(s),false);assert.ok(await q.groupFlight());await q.clearGroup();assert.equal(await q.groupFlight(),null);
+});
