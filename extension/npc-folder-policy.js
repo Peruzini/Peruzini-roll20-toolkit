@@ -1,5 +1,5 @@
 (function(root){"use strict";
-const CAMPAIGN="21274538",FOLDER="Peruzini NPC",KEY="peruziniNpcFolderGrant11B",FLIGHT="peruziniNpcFolderFlight11B";
+const CAMPAIGN="21274538",FOLDER="Peruzini NPC",KEY="peruziniNpcFolderGrant11B",FLIGHT="peruziniNpcFolderFlight11B",GROUP="peruziniNpcGroupFlight11F";
 const id=v=>typeof v==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(v);
 function inspectRoot(action=null){
  const fail=reason=>({state:"folder_blocked",reason});
@@ -138,9 +138,22 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  };
  const creationSnapshot=async a=>{if(clock()>=a.deadline||!same(a.grant,await get()))return null;const s=await scan();return s&&s.p.rootId===a.rootId&&JSON.stringify(s.context)===JSON.stringify(a.context)&&s.p.folders.some(f=>f.folderId===a.parentFolderId)&&!s.p.collapsed.includes(a.parentFolderId)&&same(a.grant,await get())?s.p:null};
  const beginCreation=async(a,requestId,target)=>{if(await flight()||!await creationSnapshot(a))return false;await store.set({[FLIGHT]:{grantId:a.grant.grantId,requestId,target,rootId:a.rootId,kind:"journal_creation"}});return true};
+ const groupFlight=async()=>(await store.get(GROUP))[GROUP]??null;
+ const prepareGroup=async(requestId,deadline)=>{
+  if(await flight()||await groupFlight()||clock()>=deadline)return null;const g=await get();if(!g)return null;
+  const s=await expandTree(g,deadline);if(!s||s.p.collapsed.length||!same(g,await get()))return null;
+  return {requestId,deadline,grant:g,rootId:g.rootId,context:s.context,preview:s.p};
+ };
+ const groupCurrent=async a=>{
+  const lock=await groupFlight();if(!a||!lock||lock.requestId!==a.requestId||lock.grantId!==a.grant.grantId||clock()>=a.deadline||!same(a.grant,await get()))return false;
+  const s=await scan();return !!s&&s.p.rootId===a.rootId&&JSON.stringify(s.context)===JSON.stringify(a.context)&&same(a.grant,await get());
+ };
+ const beginGroup=async a=>{if(await flight()||await groupFlight()||clock()>=a.deadline||!same(a.grant,await get()))return false;await store.set({[GROUP]:{requestId:a.requestId,grantId:a.grant.grantId,rootId:a.rootId,target:{campaignId:CAMPAIGN,characterId:"npc-group"},progress:[]}});return true};
+ const checkpointGroup=async(a,progress)=>{const g=await groupFlight();if(g?.requestId===a.requestId)await store.set({[GROUP]:{...g,progress:progress.map(r=>({...r}))}})};
+ const clearGroup=async a=>{const g=await groupFlight();if(!a||g?.requestId===a.requestId)await store.remove(GROUP)};
  const status=async()=>{const g=await get();return {state:g?"npc_folder_approved":"npc_folder_idle",folderName:FOLDER,...(g?{campaignId:g.campaignId,rootId:g.rootId,approvedAt:g.approvedAt}:{})}};
- return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation};
+ return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation,groupFlight,prepareGroup,groupCurrent,beginGroup,checkpointGroup,clearGroup};
 }
 function validQuery(q){return !!q&&Object.keys(q).length===3&&Number.isSafeInteger(q.offset)&&q.offset>=0&&q.offset<=2000&&Number.isSafeInteger(q.limit)&&q.limit>=1&&q.limit<=100&&(q.snapshot===null||typeof q.snapshot==="string"&&/^[a-f0-9]{64}$/.test(q.snapshot));}
-const api={inspectRoot,validPreview,validGrant,validQuery,createPolicy,KEY,FLIGHT};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcFolderPolicy=api;
+const api={inspectRoot,validPreview,validGrant,validQuery,createPolicy,KEY,FLIGHT,GROUP};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcFolderPolicy=api;
 })(globalThis);

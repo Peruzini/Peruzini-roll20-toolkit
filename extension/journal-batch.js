@@ -1,6 +1,7 @@
 (function(root){"use strict";
 const scope=typeof module!=="undefined"&&module.exports?require("./journal-scope.js"):root.PeruziniJournalScope;
 const buildContract=typeof module!=="undefined"&&module.exports?require("./npc-build-contract.js"):root.PeruziniNpcBuildContract;
+const groupContract=typeof module!=="undefined"&&module.exports?require("./npc-group-contract.js"):root.PeruziniNpcGroupContract;
 const router=typeof module!=="undefined"&&module.exports?require("./operation-router.js"):root.PeruziniOperationRouter;
 const KEY="peruziniJournalBatch10C",INFLIGHT="peruziniJournalBatchFlight10C",DIAG="peruziniJournalDiagnostic10D10";
 const groups=new Set(["npctrait","npcaction","npcbonusaction","npcreaction","npcaction-l","npcaction-m"]);
@@ -14,11 +15,11 @@ function allowed(c){
  // the existing batch writer with anchors, duplicate check and readback.
  return false;
 }
-function createController({chromeApi,enabled,writer,manualExecute,navigatorFactory,inventory=()=>scope.preview({chromeApi,enabled}),clock=Date.now,nonce=()=>crypto.randomUUID(),folderPolicy=null,createEntry=null,buildNpc=null}){
+function createController({chromeApi,enabled,writer,manualExecute,navigatorFactory,inventory=()=>scope.preview({chromeApi,enabled}),clock=Date.now,nonce=()=>crypto.randomUUID(),folderPolicy=null,createEntry=null,buildNpc=null,runGroup=null}){
  const store=chromeApi.storage.session;
- let busy=false,epoch=0,active=null;
+ let busy=false,epoch=0,active=null,groupRunning=false;
  const get=async k=>(await store.get(k))[k];
- const flight=async()=>await get(INFLIGHT)||await folderPolicy?.flight();
+ const flight=async()=>await get(INFLIGHT)||await folderPolicy?.flight()||(!groupRunning?await folderPolicy?.groupFlight?.():null);
  const block=(c,reason)=>({version:c.version,requestId:c.requestId,target:c.target,status:"error",data:null,error:reason});
  // Preserve only known, machine-generated error formats; never echo text,
  // field values, arbitrary exception messages or full mutation payloads.
@@ -83,10 +84,10 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
   return {campaignId:g.campaignId,folderName:p.folderName,missionFolderName:p.missionFolderName,members:g.members.map(m=>({characterId:m.characterId,characterName:m.characterName})),observedAt:clock(),expiresAt:g.expiresAt};
  };
  const verifyInventoryResult=async result=>{try{if(result?.target?.characterId==="npc-folder-tree")return !await get(KEY)&&!await flight()&&!!folderPolicy&&await folderPolicy.verifyPage(result.data);const data=await authorizedInventory(),d=result?.data;return !!data&&!!d&&data.campaignId===d.campaignId&&data.folderName===d.folderName&&data.missionFolderName===d.missionFolderName&&data.expiresAt===d.expiresAt&&JSON.stringify(data.members)===JSON.stringify(d.members)&&Number.isSafeInteger(d.observedAt)&&d.observedAt<=clock()&&d.expiresAt>clock()}catch{return false}};
- const execute=async c=>{
-  if(busy)return block(c,"journal_busy");busy=true;
+ const executeOne=async(c,groupSession=null)=>{
   let managed=false,persistent=false;
   try{
+   if(groupSession&&!await folderPolicy?.groupCurrent(groupSession))return block(c,"npc_group_scope_blocked");
    if(c?.type==="create_npc_journal_entry"){
     if(c.version!=="r20-bridge-1"||c.target?.campaignId!==scope.CAMPAIGN||c.target?.characterId!=="npc-journal-create"||!Number.isSafeInteger(c.expiresAt)||c.expiresAt<=clock()||await get(KEY)||await flight()||!createEntry)return block(c,"npc_create_scope_blocked");
     await writer.clear();return await createEntry(c);
@@ -108,6 +109,7 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
    if(!previous&&!g&&folderPolicy)g=await folderPolicy.resolve(c.target,c.expiresAt,true);
    const route=router.selectRoute(c,{grant:g,recovery:previous});
    if(route==="recovery")return block(c,"journal_recovery_required");
+   if(groupSession&&(g?.persistent!==true||g.grantId!==groupSession.grant.grantId))return block(c,"npc_group_scope_blocked");
    if(composed&&g?.persistent!==true)return block(c,"npc_build_scope_blocked");
    if(route==="manual_sheet")return await manualExecute(c);
    managed=true;persistent=g.persistent===true;
@@ -141,13 +143,18 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
    // fields and close the owned dialog; only explicit diagnostics reopen.
    return r.result;
   }catch{if(managed&&!persistent)await store.remove(KEY);return block(c,managed?"journal_execution_uncertain":"manual_execution_failed")}
-  finally{active=null;if(managed)await writer.clear();busy=false}
+  finally{active=null;if(managed)await writer.clear()}
  };
+ const execute=async c=>{if(busy)return block(c,"journal_busy");busy=true;try{
+   if(c?.type!=="manage_npc_group")return await executeOne(c);
+   if(!runGroup||!groupContract.validGroupCommand(c,clock())||await get(KEY)||await flight())return block(c,"npc_group_scope_blocked");
+   groupRunning=true;return await runGroup(c,executeOne);
+  }catch{return block(c,"npc_group_execution_uncertain")}finally{groupRunning=false;busy=false}};
  const manualArm=async()=>{if(busy||await get(KEY)||await flight())return {state:"write_blocked",reason:"journal_active_or_recovery"};busy=true;try{return await writer.arm()}finally{busy=false}};
  const status=async()=>{const g=await get(KEY),f=await flight();return {state:f?"journal_recovery_required":g&&clock()<g.expiresAt?"journal_approved":"journal_idle",count:g?.members?.length??0,expiresAt:g?.expiresAt??null,diagnostic:(await get(DIAG))??null}};
  // Explicit recovery button only clears local lock after all dialogs are
  // closed; no write retry or deletion. User must inspect prior outcome first.
- const recover=async()=>{if(busy)return {state:"journal_blocked",reason:"busy"};busy=true;try{if(await get(KEY))return {state:"journal_blocked",reason:"cancel_first"};const persistentFlight=await folderPolicy?.flight(),pending=await get(INFLIGHT)||persistentFlight;if(!pending)return {state:"journal_idle"};if(persistentFlight){if(!await folderPolicy.recoveryScope(persistentFlight))return {state:"journal_blocked",reason:"journal_unverified"};}else{const p=await inventory();if(!scope.validPreview(p))return {state:"journal_blocked",reason:"journal_unverified"};}const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>{try{return new URL(t.url).origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(new URL(t.url).pathname)}catch{return false}});if(tabs.length!==1||!tabs[0].active)return {state:"journal_blocked",reason:"editor_not_active"};const r=await chromeApi.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:()=>{const open=Array.from(document.querySelectorAll(".ui-dialog")).some(d=>d.getClientRects().length&&getComputedStyle(d).visibility!=="hidden"&&getComputedStyle(d).display!=="none");if(open)return false;delete globalThis.__peruziniJournalNavigator10B;delete globalThis.__peruziniNpcCreate11D;return true}});if(r.length!==1||r[0].frameId!==0||r[0].result!==true)return {state:"journal_blocked",reason:"close_open_dialogs"};await writer.clear();await store.remove(INFLIGHT);if(persistentFlight)await folderPolicy.clearFlight();return {state:"journal_idle"}}finally{busy=false}};
+ const recover=async()=>{if(busy)return {state:"journal_blocked",reason:"busy"};busy=true;try{if(await get(KEY))return {state:"journal_blocked",reason:"cancel_first"};const groupFlight=await folderPolicy?.groupFlight?.(),persistentFlight=await folderPolicy?.flight()||groupFlight,pending=await get(INFLIGHT)||persistentFlight;if(!pending)return {state:"journal_idle"};if(persistentFlight){if(!await folderPolicy.recoveryScope(persistentFlight))return {state:"journal_blocked",reason:"journal_unverified"};}else{const p=await inventory();if(!scope.validPreview(p))return {state:"journal_blocked",reason:"journal_unverified"};}const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>{try{return new URL(t.url).origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(new URL(t.url).pathname)}catch{return false}});if(tabs.length!==1||!tabs[0].active)return {state:"journal_blocked",reason:"editor_not_active"};const r=await chromeApi.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:()=>{const open=Array.from(document.querySelectorAll(".ui-dialog")).some(d=>d.getClientRects().length&&getComputedStyle(d).visibility!=="hidden"&&getComputedStyle(d).display!=="none");if(open)return false;delete globalThis.__peruziniJournalNavigator10B;delete globalThis.__peruziniNpcCreate11D;return true}});if(r.length!==1||r[0].frameId!==0||r[0].result!==true)return {state:"journal_blocked",reason:"close_open_dialogs"};await writer.clear();await store.remove(INFLIGHT);if(persistentFlight)await folderPolicy.clearFlight();if(groupFlight)await folderPolicy.clearGroup();return {state:"journal_idle"}}finally{busy=false}};
  const approveFolder=async()=>{if(busy)return {state:"journal_blocked",reason:"busy"};busy=true;try{if(await get(KEY)||await flight())return {state:"journal_blocked",reason:"journal_active_or_recovery"};return await folderPolicy?.approve()??{state:"journal_blocked",reason:"folder_unavailable"}}finally{busy=false}};
  const revokeFolder=async()=>{if(!folderPolicy)return {state:"npc_folder_idle"};const r=await folderPolicy.revoke();if(active?.grant?.persistent)await writer.clear();return r};
  const folderStatus=async()=>await folderPolicy?.status()??{state:"npc_folder_idle"};
