@@ -41,3 +41,7 @@ test("11C tree inventory blocks after revocation, expired result, replacement ro
  for(const change of [async(f,p)=>p.revoke(),async(f,p)=>f.replaceRoot(),async(f,p)=>f.advance(120001),async(f,p)=>{const g=await p.resolve(npc,2000);await p.begin(g,"req",npc)}]){
  const f=fixture(),p=f.make();await p.approve();const a=await p.page({offset:0,limit:100,snapshot:null},2000);assert.ok(a);await change(f,p);assert.equal(await p.verifyPage(a),false);}
 });
+
+test("11D creation session only authorizes a known descendant folder and holds durable flight",async()=>{
+ const f=fixture(),p=f.make(),spec={kind:"npc",parentFolderId:"mission-a",name:"New"};assert.equal(await p.prepareCreation(spec,2000),null);await p.approve();assert.equal(await p.prepareCreation({...spec,parentFolderId:"outside"},2000),null);const s=await p.prepareCreation(spec,2000);assert.ok(s);assert.equal(await p.beginCreation(s,"req",{campaignId,characterId:"npc-journal-create"}),true);assert.ok(await p.flight());assert.equal(await p.prepareCreation(spec,2000),null);await p.revoke();assert.equal(await p.creationSnapshot(s),null);assert.ok(await p.flight());
+});

@@ -130,9 +130,10 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    if(!await policy.beginCreation(session,c.requestId,c.target))return error(c,"npc_create_scope_blocked");started=true;
    const guard=async()=>{if(clock()>=c.expiresAt)throw Error("deadline");const p=await policy.creationSnapshot(session);if(!p)throw Error("scope_changed");return p};
    const arg={nonce:c.requestId,rootId:session.rootId,parentFolderId:q.parentFolderId,kind:q.kind,name:q.name,deadline:c.expiresAt};
-   const step=async(stage,newId=null)=>{await guard();const r=await adapter.control(session.context,{...arg,newId},stage);if(r?.state==="blocked"||!r)throw Error(r?.reason??"native_control_unverified");return r.state};
-   await step("menu");attempted=true;await step("choose");
    const findNew=async()=>{const p=await guard(),found=direct(p,q).filter(x=>!prior.has(x.id));if(found.length>1)throw Error("multiple_new_entries");return found[0]??null};
+   const assertNew=async id=>{const e=await findNew();if(!e||e.id!==id)throw Error("new_entry_changed");return e};
+   const step=async(stage,newId=null)=>{if(newId)await assertNew(newId);else await guard();const r=await adapter.control(session.context,{...arg,newId},stage);if(r?.state==="blocked"||!r)throw Error(r?.reason??"native_control_unverified");return r.state};
+   if(await step("menu")!=="menu_requested")throw Error("context_menu_unverified");attempted=true;if(await step("choose")!=="create_dispatched")throw Error("create_control_unverified");
    let entry=null;
    for(let n=0;n<8&&!entry;n++){entry=await findNew();if(!entry)await sleep(200);}
    if(q.kind==="folder"&&!entry){await step("name");for(let n=0;n<12&&!entry;n++){entry=await findNew();if(!entry)await sleep(200);}}
@@ -146,7 +147,7 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    }
    if(entry.name!==q.name){
     if(q.kind==="npc"){
-     let named=await adapter.control(session.context,{...arg,newId},"name");
+     await assertNew(newId);let named=await adapter.control(session.context,{...arg,newId},"name");
      if(named?.state==="blocked"&&named.reason==="name_control_unverified"){await step("edit",newId);await sleep(250);await step("name",newId);}
      else if(named?.state!=="name_dispatched")throw Error(named?.reason??"name_commit_uncertain");
     }else await step("name",newId);
@@ -154,16 +155,16 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    }
    if(entry?.id!==newId||entry.name!==q.name)throw Error("name_unconfirmed");
    if(q.kind==="npc"){
-    let observed=await adapter.identity(session.context,newId,q.name);
+    await assertNew(newId);let observed=await adapter.identity(session.context,newId,q.name);
     if(!observed){await step("sheet",newId);for(let n=0;n<12&&!observed;n++){await guard();observed=await adapter.identity(session.context,newId,q.name);if(!observed)await sleep(200);}}
     if(!observed)throw Error("new_identity_unverified");
-    if(observed.sheetMode==="pc"){await guard();if(!await adapter.mode(session.context,observed))throw Error("npc_mode_control_unverified");for(let n=0;n<12;n++){await guard();observed=await adapter.identity(session.context,newId,q.name);if(observed?.sheetMode==="npc")break;await sleep(200);}}
+    if(observed.sheetMode==="pc"){await assertNew(newId);const current=await adapter.identity(session.context,newId,q.name);if(!current||current.sheetMode!=="pc"||current.characterId!==newId||current.frameId!==observed.frameId||current.frameName!==observed.frameName)throw Error("new_identity_changed");if(!await adapter.mode(session.context,current))throw Error("npc_mode_control_unverified");for(let n=0;n<12;n++){await guard();observed=await adapter.identity(session.context,newId,q.name);if(observed?.sheetMode==="npc")break;await sleep(200);}}
     if(observed?.sheetMode!=="npc")throw Error("npc_mode_unconfirmed");
     await step("close",newId);for(let n=0;n<12;n++){await guard();if(await adapter.dialog(session.context,newId)==="none")break;await sleep(200);}
     if(await adapter.dialog(session.context,newId)!=="none")throw Error("close_unconfirmed");
    }
    entry=await findNew();if(entry?.id!==newId||entry.name!==q.name)throw Error("new_entry_unconfirmed");
-   await adapter.release(session.context,c.requestId);await policy.clearFlight();completed=true;
+   if(!await adapter.release(session.context,c.requestId))throw Error("release_unconfirmed");await policy.clearFlight();completed=true;
    return result(c,{stage:"native_journal_creation_observed",kind:q.kind,parentFolderId:q.parentFolderId,entryId:newId,name:q.name,npcModeConfirmed:q.kind==="npc",persistenceConfirmed:false});
   }catch(e){const reason=/^[a-z_]{1,64}$/.test(e?.message??"")?e.message:"native_creation_uncertain";return error(c,(attempted?"npc_create_uncertain:":"npc_create_blocked:")+reason);}
   finally{if(started&&!attempted&&!completed)await policy.clearFlight();}

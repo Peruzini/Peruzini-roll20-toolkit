@@ -141,3 +141,17 @@ test("11C tree command has independent target and result schema; legacy inventor
  for(const bad of [{...data,offset:1},{...data,entries:[...data.entries,{kind:"folder",id:"extra",name:"Extra",parentFolderId:"root"}]},{...data,expiresAt:data.expiresAt+1}])await assert.rejects(()=>c.submit("owner",deviceId,token,{...result,data:bad}),e=>e.code==="invalid_result");
  await c.submit("owner",deviceId,token,result);assert.equal((await c.collect("owner",q.requestId)).status,"not_available");assert.deepEqual((await c.collect("owner",q.requestId,"read_npc_folder_tree")).result.data,data);advance(120001);assert.equal((await c.collect("owner",q.requestId,"read_npc_folder_tree")).status,"not_available");
 });
+
+test("11D journal creation uses dedicated target, idempotent operation ID and exact result",async()=>{
+ const {channel:c}=await setup(),t={campaignId:"21274538",characterId:"npc-journal-create"},spec={kind:"npc",parentFolderId:"mission",name:"Capitão"},op="12345678-abcd-1234-abcd-123456789abc";
+ await assert.rejects(()=>c.enqueue("owner",t),e=>e.code==="invalid_target");
+ await assert.rejects(()=>c.enqueue("owner",t,null,null,null,null,null,false,null,spec),e=>e.code==="invalid_target");
+ await assert.rejects(()=>c.enqueue("owner",target,null,null,null,null,op,false,null,spec),e=>e.code==="invalid_target");
+ const q=await c.enqueue("owner",t,null,null,null,null,op,false,null,spec);assert.equal(q.requestId,op);
+ assert.equal((await c.enqueue("owner",t,null,null,null,null,op,false,null,spec)).duplicate,true);
+ await assert.rejects(()=>c.enqueue("owner",t,null,null,null,null,op,false,null,{...spec,name:"Outro"}),e=>e.code==="operation_conflict");
+ const {command}=await c.poll("owner",deviceId,token);assert.equal(command.type,"create_npc_journal_entry");assert.deepEqual(command.createSpec,spec);
+ const data={stage:"native_journal_creation_observed",kind:"npc",parentFolderId:"mission",entryId:"new",name:"Capitão",npcModeConfirmed:true,persistenceConfirmed:false},result={version:command.version,requestId:q.requestId,target:t,status:"ok",data,error:null};
+ for(const bad of [{...data,npcModeConfirmed:false},{...data,parentFolderId:"other"},{...data,entryId:"mission"},{...data,persistenceConfirmed:true}])await assert.rejects(()=>c.submit("owner",deviceId,token,{...result,data:bad}),e=>e.code==="invalid_result");
+ await c.submit("owner",deviceId,token,result);assert.equal((await c.collect("owner",q.requestId)).status,"not_available");assert.deepEqual((await c.collect("owner",q.requestId,"write")).result.data,data);
+});

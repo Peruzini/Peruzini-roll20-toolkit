@@ -136,7 +136,7 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
   const s=await expandTree(g,deadline);if(!s||s.p.collapsed.length||!s.p.folders.some(f=>f.folderId===q.parentFolderId)||!same(g,await get()))return null;
   return {grant:g,rootId:g.rootId,parentFolderId:q.parentFolderId,context:s.context,deadline,preview:s.p};
  };
- const creationSnapshot=async a=>{if(clock()>=a.deadline||!same(a.grant,await get()))return null;const s=await scan();return s&&s.p.rootId===a.rootId&&JSON.stringify(s.context)===JSON.stringify(a.context)&&s.p.folders.some(f=>f.folderId===a.parentFolderId)&&same(a.grant,await get())?s.p:null};
+ const creationSnapshot=async a=>{if(clock()>=a.deadline||!same(a.grant,await get()))return null;const s=await scan();return s&&s.p.rootId===a.rootId&&JSON.stringify(s.context)===JSON.stringify(a.context)&&s.p.folders.some(f=>f.folderId===a.parentFolderId)&&!s.p.collapsed.includes(a.parentFolderId)&&same(a.grant,await get())?s.p:null};
  const beginCreation=async(a,requestId,target)=>{if(await flight()||!await creationSnapshot(a))return false;await store.set({[FLIGHT]:{grantId:a.grant.grantId,requestId,target,rootId:a.rootId,kind:"journal_creation"}});return true};
  const status=async()=>{const g=await get();return {state:g?"npc_folder_approved":"npc_folder_idle",folderName:FOLDER,...(g?{campaignId:g.campaignId,rootId:g.rootId,approvedAt:g.approvedAt}:{})}};
  return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation};
