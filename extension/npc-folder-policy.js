@@ -59,10 +59,19 @@ function inspectRoot(action=null){
  }catch{return fail("root_scan_failed")}
 }
 function validPreview(p){
- return p?.state==="folder_preview"&&p.campaignId===CAMPAIGN&&id(p.rootId)&&Array.isArray(p.members)&&p.members.length<=1000&&new Set(p.members.map(m=>m?.characterId)).size===p.members.length&&p.members.every(m=>id(m?.characterId)&&id(m.folderId)&&typeof m.characterName==="string"&&m.characterName.length>0&&m.characterName.length<=160&&m.characterName.trim()===m.characterName&&!/[\u0000-\u001f]/.test(m.characterName));
+ const validName=x=>typeof x==="string"&&x.length>0&&x.length<=160&&x.trim()===x&&!/[\u0000-\u001f]/.test(x);
+ if(p?.state!=="folder_preview"||p.campaignId!==CAMPAIGN||!id(p.rootId)||!Array.isArray(p.members)||p.members.length>1000||!Array.isArray(p.folders)||p.folders.length<1||p.folders.length>1000||!Array.isArray(p.collapsed)||new Set(p.collapsed).size!==p.collapsed.length)return false;
+ const byId=new Map(p.folders.map(f=>[f?.folderId,f]));
+ if(byId.size!==p.folders.length||byId.get(p.rootId)?.folderName!==FOLDER||byId.get(p.rootId)?.parentFolderId!==null||p.collapsed.some(x=>!byId.has(x)))return false;
+ for(const f of p.folders){
+  if(!id(f?.folderId)||!validName(f.folderName))return false;
+  let cur=f;const seen=new Set();
+  while(cur.folderId!==p.rootId){if(seen.has(cur.folderId)||seen.size>=20)return false;seen.add(cur.folderId);cur=byId.get(cur.parentFolderId);if(!cur)return false;}
+ }
+ return new Set(p.members.map(m=>m?.characterId)).size===p.members.length&&p.members.every(m=>id(m?.characterId)&&byId.has(m.folderId)&&validName(m.characterName));
 }
 function validGrant(g){return g?.version===1&&id(g.grantId)&&g.campaignId===CAMPAIGN&&id(g.rootId)&&Number.isSafeInteger(g.approvedAt);}
-function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomUUID(),probe=null}){
+function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomUUID(),probe=null,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  const store=chromeApi.storage.local;
  let epoch=0;
  const get=async()=>{const g=(await store.get(KEY))[KEY];return validGrant(g)?g:null};
@@ -96,6 +105,8 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
    const expandId=collapsed.find(x=>!attempted.has(x));if(!expandId)return null;
    attempted.add(expandId);if(!await scan({rootId:g.rootId,expandId}))return null;
    s=await scan();
+   for(let poll=0;poll<4&&s?.p.collapsed?.includes(expandId)&&clock()<deadline;poll++){await sleep(150);if(!same(g,await get()))return null;s=await scan();}
+   if(!s||s.p.collapsed?.includes(expandId))return null;
   }
   return null;
  }
