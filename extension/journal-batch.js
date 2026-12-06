@@ -105,9 +105,11 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
     }
     const result=await manualExecute(c);
     if(result?.status!=="ok"||result?.data?.outcome==="partial"){
-     const reason=writerReason(result?.error);
+     const partialRow=result?.data?.outcome==="partial"&&Array.isArray(result.data.rows)?result.data.rows.find(r=>r?.status==="uncertain"||r?.status==="blocked"):null;
+     const partialReason=typeof partialRow?.error==="string"&&partialRow.error.length<=145&&/^(?:fill:fill_failed:(?:preflight\[\d{1,2}\]:[a-z_]{1,64}(?::[a-z][a-z0-9_]{0,63})?|write_uncertain_read_before_retry:[a-z_]{1,40}:[a-z_]{1,64}|write_session_missing|identity_changed|unclassified)|(?:preflight|recover_preflight|create|read_new_row|read_recovery_row|fill|verify):(?:deadline|read_failed|read_scope|session_or_deadline|anchor_unobserved|ambiguous_existing|blank_existing_row|create_failed|row_id_missing|new_row_unobserved|new_anchor_not_blank|new_field_unobserved|readback_mismatch|recovery_anchor_mismatch|recovery_value_mismatch|operation_failed))$/.test(partialRow.error)?partialRow.error:null;
+     const reason=writerReason(result?.error)??partialReason;
      const diagnostic=writer.diagnostic?.();
-     operationFailure={type:c.type,status:result?.status==="ok"?"partial":"error",reason:reason??"writer_error_unclassified",...(diagnostic?{control:diagnostic}:{})};
+     operationFailure={type:c.type,status:result?.status==="ok"?"partial":"error",reason:reason??"writer_error_unclassified",...(partialReason&&Number.isSafeInteger(partialRow.index)&&partialRow.index>=0&&partialRow.index<3?{rowIndex:partialRow.index}:{}),...(diagnostic?{control:diagnostic}:{})};
     }
     await writer.clear();return result;
    },c.expiresAt);

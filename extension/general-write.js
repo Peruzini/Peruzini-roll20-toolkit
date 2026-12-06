@@ -416,7 +416,7 @@ function mapFramePoint(identity,p){
  if(x<0||y<0||x>=innerWidth||y>=innerHeight||document.elementFromPoint(x,y)!==f)return fail("sheet_iframe_obstructed");
  return {status:"ready",x,y};
 }
-function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true,clock=Date.now}){
+function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true,clock=Date.now,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
  const KEY="peruziniGeneralWriteSession",store=chromeApi.storage.session;
  let flight=Promise.resolve(),lastDiagnostic=null;const serial=fn=>{const p=flight.then(fn,fn);flight=p.catch(()=>{});return p;};
  const editor=url=>{try{const u=new URL(url);return u.origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(u.pathname)}catch{return false}};
@@ -607,28 +607,40 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
       else if(f.kind==="select"){attempted=true;await key("Home","Home",36);for(let n=0;n<f.optionIndex;n++)await key("ArrowDown","ArrowDown",40);await key("Enter","Enter",13);}
      }
      phase="commit_input";
-     // Tab commits the native edit, but only from a still-verified text/select control.
-     // Checkbox/radio clicks already perform their native change; do not tab away.
-     if(v.kind==="text"||v.kind==="select"){
+     // NPC sheet-worker transitions can briefly hide or replace a control.
+     // Read-only retries never repeat the mutation or relax identity checks.
+     const npc=c.i.sheetMode==="npc";
+     const transient=new Set(["current_value_mismatch","npc_open_edit_panel","field_not_found","active_element_mismatch"]);
+     const observe=async mode=>{
       await verify(c,cmd.expiresAt,g);
-      const current=await locate(c,e,"focused",e.after,cmd.expiresAt);
-      if(current?.status==="ready")await key("Tab","Tab",9);
-      else {
-       // A rerender can remove focus after native input. Never send Tab
-       // to a different control. Accept only exact readback, then confirm below.
-       const observed=await locate(c,e,"post_input_probe",e.after,cmd.expiresAt);
-       if(observed?.status!=="ready")throw Error("native_value_not_confirmed");
+      const p=await locate(c,e,mode,e.after,cmd.expiresAt);
+      if(p?.status!=="ready"){
+       const safe=transient.has(p?.reason)||["control_ambiguous","control_readonly","document_not_focused","frame","sheet_mode_changed","sheet_not_unique","context"].includes(p?.reason)?p.reason:"unclassified";
+       lastDiagnostic={index,reason:safe,hits:[],accessibleSamples:0,underlaySamples:0};
       }
+      return p;
+     };
+     if(v.kind==="text"||v.kind==="select"){
+      let confirmed=false;
+      for(const delay of npc?[0,150,300,600,1000]:[0]){
+       if(delay)await sleep(delay);
+       const current=await observe("focused");
+       if(current?.status==="ready"){await key("Tab","Tab",9);confirmed=true;break;}
+       const observed=await observe("post_input_probe");
+       if(observed?.status==="ready"){confirmed=true;break;}
+       if(!npc||!transient.has(current?.reason)||!transient.has(observed?.reason))break;
+      }
+      if(!confirmed)throw Error("native_value_not_confirmed");
      }
      phase="post_input";
-     // Two independent observations separated by time allow workers to settle;
-     // this remains an observation, not a persisted server acknowledgement.
-     for(let n=0;n<2;n++){
-      await new Promise(resolve=>setTimeout(resolve,n?650:350));
-      await verify(c,cmd.expiresAt,g);
-      const check=await locate(c,e,"post_input_probe",e.after,cmd.expiresAt);
-      if(check?.status!=="ready")throw Error("native_value_not_confirmed");
+     let consecutive=0;
+     for(const delay of npc?[350,650,300,600,1000,1000]:[350,650]){
+      await sleep(delay);
+      const check=await observe("post_input_probe");
+      if(check?.status==="ready"){if(++consecutive===2)break;}
+      else {consecutive=0;if(!npc||!transient.has(check?.reason))break;}
      }
+     if(consecutive!==2)throw Error("native_value_not_confirmed");
      results.push({...e,status:"native_input_observed"});
     }
     return {...base,status:"ok",data:{stage:"native_input_observed",persistenceConfirmed:false,results},error:null};

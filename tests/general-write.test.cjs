@@ -5,9 +5,9 @@ const edits=[{section:null,rowId:null,field:"charisma",before:"17",after:"18"},{
 const base={version:"r20-bridge-1",requestId:"12345678-abcd-1234-abcd-123456789abc",target,issuedAt:now,expiresAt:now+120000};
 const cmd={...base,type:"edit_sheet_fields",edits};
 const create={action:"create",section:"spell-cantrip",rowId:null,anchorField:null,anchorValue:null},remove={action:"remove",section:"spell-cantrip",rowId:"fixture-new",anchorField:"spellname",anchorValue:"Fixture"};
-function setup({keyboard=false,focusFail=false}={}){
+function setup({keyboard=false,focusFail=false,commitMisses=0,postMisses=0,postAmbiguous=false,loseWindow=false}={}){
  const state={},tab={id:1,windowId:2,url:"https://app.roll20.net/editor/",active:true};
- let focused=null,focusRow=null,rows=[],enabled=true,attached=false,inputs=0,windowFocused=true,activations=0,failActivation=false,mouseClicks=0;const sheetIdentity=keyboard?{...i,sheetMode:"npc"}:i;
+ let focused=null,focusRow=null,rows=[],enabled=true,attached=false,inputs=0,windowFocused=true,activations=0,failActivation=false,mouseClicks=0,tabsSent=0,postProbes=0,commitProbes=0;const sheetIdentity=keyboard?{...i,sheetMode:"npc"}:i;
  const values=new Map(edits.map(e=>[e.field,e.before]));
  const chromeApi={
   storage:{session:{async get(k){return {[k]:state[k]}},async set(v){Object.assign(state,v)},async remove(k){delete state[k]}}},
@@ -27,6 +27,14 @@ function setup({keyboard=false,focusFail=false}={}){
     result=values.get(e.field)===expected?{status:"ready",kind:"text",optionIndex:null,point:{x:50,y:50,width:500,height:500},...(keyboard?{route:"keyboard"}:{})}:{status:"blocked",reason:"current_value_mismatch"};
     if(keyboard&&mode==="keyboard_focus"&&focusFail)result={status:"blocked",reason:"keyboard_focus_unconfirmed"};
     if(keyboard&&mode==="focused"&&focused!==e.field)result={status:"blocked",reason:"active_element_mismatch"};
+    if(inputs&&mode==="focused"&&expected===e.after&&commitMisses>0)result={status:"blocked",reason:"current_value_mismatch"};
+    if(inputs&&mode==="post_input_probe"){
+     postProbes++;
+     if(commitMisses>0){commitMisses--;commitProbes++;result={status:"blocked",reason:"current_value_mismatch"};}
+     else if(postAmbiguous)result={status:"blocked",reason:"control_ambiguous"};
+     else if(postMisses>0){postMisses--;result={status:"blocked",reason:"current_value_mismatch"};}
+     if(loseWindow)windowFocused=false;
+    }
    }
    return [{frameId:7,result}];
   }},
@@ -34,12 +42,13 @@ function setup({keyboard=false,focusFail=false}={}){
     assert.equal(d.tabId,1);assert.ok(attached);
     if(method==="Input.dispatchMouseEvent"&&p.type==="mouseReleased")mouseClicks++;
     if(method==="Input.insertText"){inputs++;values.set(focused,p.text)}
+    if(method==="Input.dispatchKeyEvent"&&p.key==="Tab"&&p.type==="rawKeyDown")tabsSent++;
     if(method==="Input.dispatchMouseEvent"&&p.type==="mouseReleased"&&focusRow){inputs++;rows=focusRow.action==="create"?[...rows,"fixture-new"]:rows.filter(x=>x!==focusRow.rowId);}
    },async detach(){attached=false}}
  };
  const reader={scan:async()=>({resolved:{identity:sheetIdentity}})};
- const writer=createWriter({chromeApi,reader,identity:{targetMatches:(r,t)=>r.identity.campaignId===t.campaignId&&r.identity.characterId===t.characterId},enabled:async()=>enabled,clock:()=>now});
- return {writer,values,mouseClicks:()=>mouseClicks,inputs:()=>inputs,attached:()=>attached,deny:()=>enabled=false,blur:()=>{tab.active=false;windowFocused=false},activations:()=>activations,failActivation:()=>{failActivation=true;windowFocused=false}};
+ const writer=createWriter({chromeApi,reader,identity:{targetMatches:(r,t)=>r.identity.campaignId===t.campaignId&&r.identity.characterId===t.characterId},enabled:async()=>enabled,clock:()=>now,sleep:async()=>{}});
+ return {writer,values,tabsSent:()=>tabsSent,postProbes:()=>postProbes,commitProbes:()=>commitProbes,mouseClicks:()=>mouseClicks,inputs:()=>inputs,attached:()=>attached,deny:()=>enabled=false,blur:()=>{tab.active=false;windowFocused=false},activations:()=>activations,failActivation:()=>{failActivation=true;windowFocused=false}};
 }
 test("same typed contract covers inventory, spells, attributes and other sections",async()=>{
  const server=await import("../site/edit-contract.mjs");
@@ -86,3 +95,8 @@ test("preflight reports indexed exact field mismatch",async()=>{
 
 test("10F9 verified keyboard focus uses native input without any mouse click",async()=>{const s=setup({keyboard:true});await s.writer.arm();const r=await s.writer.execute({...cmd,edits:[edits[0]]});assert.equal(r.status,"ok");assert.equal(s.inputs(),1);assert.equal(s.mouseClicks(),0);assert.equal(s.values.get("charisma"),"18");});
 test("10F9 failed keyboard focus blocks data input",async()=>{const s=setup({keyboard:true,focusFail:true});await s.writer.arm();const r=await s.writer.execute({...cmd,edits:[edits[0]]});assert.equal(r.error,"precondition:field_focus:field_keyboard_focus_unconfirmed");assert.equal(s.inputs(),0);assert.equal(s.mouseClicks(),0);});
+
+test("10G5A delayed commit and post-input recover without retyping",async()=>{const s=setup({keyboard:true,commitMisses:2,postMisses:1});await s.writer.arm();const r=await s.writer.execute({...cmd,edits:[edits[0]]});assert.equal(r.status,"ok");assert.equal(s.inputs(),1);assert.equal(s.tabsSent(),1);assert.equal(s.commitProbes(),2);assert.ok(s.postProbes()>=5);});
+test("10G5A persistent mismatch stops before next field",async()=>{const s=setup({keyboard:true,commitMisses:99});await s.writer.arm();const r=await s.writer.execute(cmd);assert.equal(r.error,"write_uncertain_read_before_retry:commit_input:native_value_not_confirmed");assert.equal(s.inputs(),1);assert.equal(s.tabsSent(),0);assert.equal(s.commitProbes(),5);});
+test("10G5A ambiguous readback stops immediately",async()=>{const s=setup({keyboard:true,postAmbiguous:true});await s.writer.arm();const r=await s.writer.execute(cmd);assert.equal(r.error,"write_uncertain_read_before_retry:post_input:native_value_not_confirmed");assert.equal(s.inputs(),1);assert.equal(s.postProbes(),1);assert.equal(s.writer.diagnostic().reason,"control_ambiguous");});
+test("10G5A focus loss prevents further input",async()=>{const s=setup({keyboard:true,postMisses:1,loseWindow:true});await s.writer.arm();const r=await s.writer.execute(cmd);assert.equal(r.error,"write_uncertain_read_before_retry:post_input:window_not_focused");assert.equal(s.inputs(),1);assert.equal(s.postProbes(),1);});
