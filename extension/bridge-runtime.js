@@ -37,7 +37,7 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
   if(msg.action==="bridge_read_disable"){await chrome.storage.local.remove(READ_KEY);await journalController.cancel();return {state:"read_disabled"};}
   if(msg.action==="bridge_write_cancel"){await journalController.cancel();return {state:"write_cancelled"};}
   if(msg.action==="bridge_journal_preview"){if(!await permission())return {state:"permission_required"};return PeruziniJournalScope.preview({chromeApi:chrome,enabled});}
-  if(msg.action==="bridge_journal_approve"){if(!await permission())return {state:"permission_required"};return journalController.approve(msg.selected);}
+  if(msg.action==="bridge_journal_approve"){if(!await permission())return {state:"permission_required"};return journalController.approve(msg.selected,msg.adoptOpen===true);}
   if(msg.action==="bridge_journal_cancel")return journalController.cancel();
   if(msg.action==="bridge_journal_status")return journalController.status();
   if(msg.action==="bridge_journal_recover")return journalController.recover();

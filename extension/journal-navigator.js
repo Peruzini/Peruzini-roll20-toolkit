@@ -55,6 +55,12 @@ function controlJournal(raw,mode){
   if(clicked!==true){delete globalThis[key];return {...fail("item_obstructed"),...(clicked?.diagnostic?{diagnostic:clicked.diagnostic}:{})}}
   return {state:"dispatched"};
  }
+ // Adoption is reachable only from the local, single-NPC read-only grant.
+ if(mode==="adopt"){
+  if(owned||dialogs.length!==1||!matchesDialog(dialogs[0]))return fail("adopt_dialog_unverified");
+  globalThis[key]={nonce:a.nonce,characterId:a.characterId,dialog:dialogs[0],closedSamples:0,readySamples:0,sheetDispatched:false};
+  return {state:"claimed"};
+ }
  if(!owned||owned.nonce!==a.nonce||owned.characterId!==a.characterId)return fail("ownership");
  // Bounded structural evidence only. No sheet values, text, URLs, HTML,
  // arbitrary attribute values, other characters' details or credentials.
@@ -236,7 +242,15 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
   };
   try{
    if(!member||!validId(grant?.grantId))throw Error("target_not_approved");
-   mark("initial_guard");await check();let token=nonce();await open(token);
+   mark("initial_guard");await check();let token=nonce();
+   if(grant.adoptOpen===true){
+    if(grant.members.length!==1)throw Error("adopt_scope_invalid");
+    phase="adopt";const existing=await scan();
+    if(existing.resolved?.candidateCount!==1||!correct(existing))throw Error("identity_mismatch");
+    attempted=true;
+    if(await call("adopt",token)!=="claimed")throw Error("adopt_unconfirmed");
+    await assertSheet(token);
+   }else await open(token);
    if(operation){phase="operation";mark("invoke_command");result=await operation(async()=>{await assertSheet(token);mark("invoke_command");});mark("invoke_command","returned");if(result?.status!=="ok"||result?.data?.outcome==="partial")throw Error("operation_incomplete");await assertSheet(token);}
    const before=await read(token);await close(token);
    cycle="reopen";phase="reopen";mark("reopen_start");token=nonce();await open(token);const after=await read(token);

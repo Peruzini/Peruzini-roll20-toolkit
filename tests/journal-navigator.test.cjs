@@ -5,14 +5,14 @@ const target={campaignId:CAMPAIGN,characterId:"npc-a"},member={characterId:"npc-
 const keys={npctrait:"npcTraits",npcaction:"npcActions",npcbonusaction:"npcBonusActions",npcreaction:"npcReactions","npcaction-l":"npcLegendaryActions","npcaction-m":"npcMythicActions"};
 const snap={identity:{...target,characterName:member.characterName},sections:{npcCombat:{npc_ac:"12"}},repeated:Object.fromEntries(Object.values(keys).map(k=>[k,{status:"not-observed",rows:[]}])),coverage:{sheetMode:"npc",npcNativeRows:Object.keys(keys).map(section=>({section,count:0,rows:[],truncated:false}))}};
 function fixture(opts={}){
- let open=false,claimed=false,sheetActive=false,reads=0,calls=[],checks=0,token=0;
+ let open=!!opts.adopt,claimed=false,sheetActive=!!opts.adopt,reads=0,calls=[],checks=0,token=0;
  const tab={id:1,windowId:2,url:context.url,active:true};
  const chromeApi={tabs:{get:async()=>tab},scripting:{executeScript:async({func,args,target:frame})=>{
   assert.equal(func,controlJournal);assert.deepEqual(frame,{tabId:1,frameIds:[0]});const [raw,mode]=args,a=JSON.parse(raw);assert.equal(a.characterId,"npc-a");assert.equal(a.folderId,"folder-a");calls.push(mode);
   let state="ready",reason;
   if(mode==="idle"&&open){state="blocked";reason="dialog_already_open"}
   if(mode==="open"){open=true;claimed=false;sheetActive=!opts.needsTab;state="dispatched"}
-  if(mode==="claim"){claimed=true;state="claimed"}
+  if(mode==="claim"||mode==="adopt"){assert.ok(open);claimed=true;state="claimed"}
   if(mode==="sheet"){if(opts.sheetThrow)throw new TypeError("Cannot read properties of undefined (reading private-field)");sheetActive=true;state="dispatched";}
   if(mode==="verify")assert.ok(open&&claimed);
   if(mode==="close"){assert.ok(open&&claimed);if(opts.closeThrow)throw Error("Frame was removed");open=false;state="dispatched"}
@@ -76,3 +76,17 @@ test("10F3 transient absence permits bounded settling of the same claimed dialog
 test("10F3 closing must be stable across three consecutive observations",()=>{const f=domFixture();f.call("open");f.call("claim");f.hitClose();f.call("close");assert.equal(f.call("wait_closed").state,"waiting");f.preopen();assert.equal(f.call("wait_closed").state,"waiting");f.hide();assert.equal(f.call("wait_closed").state,"waiting");assert.equal(f.call("wait_closed").state,"waiting");assert.equal(f.call("wait_closed").state,"closed");});
 
 test("10F5 structural diagnostics distinguish absent/visible owned dialogs without disclosing sheet text",()=>{const f=domFixture({tabText:"private contents",noTab:true});f.call("open");f.call("claim");const a=f.call("sheet");assert.equal(a.state,"waiting");assert.equal(a.structure.ownedVisible,true);assert.equal(a.structure.ownedIdentityMatched,true);assert.equal(a.structure.controls,0);assert.ok(!JSON.stringify(a.structure).includes("private contents"));f.hide();const b=f.call("sheet");assert.equal(b.state,"waiting");assert.equal(b.structure.visibleDialogs,0);assert.equal(b.structure.ownedVisible,false);assert.equal(f.counts()[1],0);});
+
+
+test("10G4F4 explicit one-NPC adoption closes existing dialog, reopens once and closes again",async()=>{
+ const f=fixture({adopt:true}),r=await f.nav.roundTrip({...grant,adoptOpen:true},target);
+ assert.equal(r.state,"verified");assert.equal(r.persistenceConfirmed,true);assert.equal(f.calls.filter(x=>x==="adopt").length,1);assert.equal(f.calls.filter(x=>x==="open").length,1);assert.equal(f.calls.filter(x=>x==="close").length,2);
+});
+test("10G4F4 adoption rejects foreign sheet and changed snapshot",async()=>{
+ const f=fixture({adopt:true,wrongIdentity:true}),r=await f.nav.roundTrip({...grant,adoptOpen:true},target);assert.equal(r.reason,"identity_mismatch");assert.ok(!f.calls.includes("adopt"));assert.ok(!f.calls.includes("close"));
+ const g=fixture({adopt:true,changed:true}),q=await g.nav.roundTrip({...grant,adoptOpen:true},target);assert.equal(q.reason,"snapshot_changed");assert.equal(g.calls.filter(x=>x==="close").length,1);
+});
+test("10G4F4 DOM adoption claims only the matching single open dialog",()=>{
+ const f=domFixture();f.preopen();assert.equal(f.call("adopt").state,"claimed");f.hitClose();assert.equal(f.call("close").state,"dispatched");assert.deepEqual(f.counts(),[0,0,1]);
+ const g=domFixture();g.preopen();g.foreign();assert.equal(g.call("adopt").reason,"adopt_dialog_unverified");assert.equal(g.call("close").reason,"ownership");
+});

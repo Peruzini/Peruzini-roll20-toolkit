@@ -34,3 +34,12 @@ test("10E1 returns only explicitly authorized IDs without navigation, blocks mov
 
 test("10F7 preserves native writer failure instead of generic operation_incomplete, retains recovery lock",async()=>{const f=fixture({writerError:"preflight[0]:npc_open_edit_panel"});await f.ctl.approve([m]);const r=await f.ctl.execute(cmd);assert.equal(r.error,"journal_execution_uncertain:first:operation:invoke_command:operation_incomplete:preflight[0]:npc_open_edit_panel");assert.equal(r.data,null);assert.ok(f.db[INFLIGHT]);assert.equal(f.db[KEY],undefined);assert.equal((await f.ctl.status()).diagnostic.operationFailure.reason,"preflight[0]:npc_open_edit_panel");assert.equal((await f.ctl.execute(cmd)).error,"journal_recovery_required");});
 test("10F7 does not disclose arbitrary writer exception text",async()=>{const f=fixture({writerError:"Private sheet value: confidential text"});await f.ctl.approve([m]);const r=await f.ctl.execute(cmd);assert.match(r.error,/writer_error_unclassified$/);assert.ok(!JSON.stringify(f.db[DIAG]).includes("confidential"));});
+
+
+test("10G4F4 adoption is single-use, rejects writes and inventory, permits only selected read",async()=>{
+ const f=fixture();assert.equal((await f.ctl.approve([m],true)).state,"journal_adopt_approved");assert.equal(f.db[KEY].adoptOpen,true);assert.equal(f.db[KEY].expiresAt,now+5*60000);
+ assert.equal((await f.ctl.execute(cmd)).error,"journal_scope_or_command_blocked");
+ assert.equal((await f.ctl.execute({...cmd,type:"read_authorized_journal",target:{campaignId:CAMPAIGN,characterId:"journal-authorized"}})).error,"journal_inventory_not_authorized");
+ assert.equal((await f.ctl.execute({...cmd,type:"read_open_sheet",target:{...target,characterId:"foreign"}})).error,"journal_scope_or_command_blocked");
+ assert.equal((await f.ctl.execute({...cmd,type:"read_open_sheet"})).status,"ok");assert.equal(f.db[KEY],undefined);assert.equal(f.db[INFLIGHT],undefined);assert.ok(!f.calls.includes("arm"));
+});

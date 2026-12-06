@@ -22,11 +22,11 @@
  $("bridgeReadDisable").addEventListener("click",()=>run(()=>chrome.runtime.sendMessage({action:"bridge_read_disable"})));
  $("bridgeWriteArm").addEventListener("click",()=>run(()=>chrome.runtime.sendMessage({action:"bridge_write_arm"})));
  $("bridgeWriteCancel").addEventListener("click",()=>run(()=>chrome.runtime.sendMessage({action:"bridge_write_cancel"})));
- const journal=$("bridgeJournalPreview"),journalOutput=$("bridgeJournalOutput"),list=$("bridgeJournalList"),approve=$("bridgeJournalApprove"),cancel=$("bridgeJournalCancel"),recover=$("bridgeJournalRecover"),batchStatus=$("bridgeJournalStatus");let members=[],boxes=new Map(),journalBusy=false;
+ const journal=$("bridgeJournalPreview"),journalOutput=$("bridgeJournalOutput"),list=$("bridgeJournalList"),approve=$("bridgeJournalApprove"),adopt=$("bridgeJournalAdopt"),cancel=$("bridgeJournalCancel"),recover=$("bridgeJournalRecover"),batchStatus=$("bridgeJournalStatus");let members=[],boxes=new Map(),journalBusy=false;
  const selectedMembers=()=>members.filter(m=>boxes.get(m.characterId)?.checked===true);
- const updateSelection=()=>{const n=selectedMembers().length;approve.textContent="Autorizar lote selecionado ("+n+"/12)";approve.disabled=journalBusy||n===0||n>12;};
+ const updateSelection=()=>{const n=selectedMembers().length;approve.textContent="Autorizar lote selecionado ("+n+"/12)";approve.disabled=journalBusy||n===0||n>12;if(adopt)adopt.disabled=journalBusy||n!==1;};
  const setJournalBusy=v=>{journalBusy=v;journal.disabled=v;for(const b of boxes.values())b.disabled=v;updateSelection();};
- const show=p=>{journalOutput.textContent=p?.state==="journal_approved"?"Lote autorizado: "+p.count+" fichas até "+new Date(p.expiresAt).toLocaleTimeString():String(p?.state||"indisponível")+(p?.reason?" — "+p.reason:"");if(p?.diagnostic)journalOutput.textContent+="\nDiagnóstico da última navegação: "+JSON.stringify(p.diagnostic,null,2)};
+ const show=p=>{journalOutput.textContent=p?.state==="journal_adopt_approved"?"Conferência da ficha aberta autorizada (somente leitura; fechar, reabrir e fechar).":p?.state==="journal_approved"?"Lote autorizado: "+p.count+" fichas até "+new Date(p.expiresAt).toLocaleTimeString():String(p?.state||"indisponível")+(p?.reason?" — "+p.reason:"");if(p?.diagnostic)journalOutput.textContent+="\nDiagnóstico da última navegação: "+JSON.stringify(p.diagnostic,null,2)};
  if(journal&&list&&approve&&cancel&&recover&&batchStatus){
   journal.addEventListener("click",async()=>{
    if(journalBusy)return;members=[];boxes.clear();list.replaceChildren();setJournalBusy(true);
@@ -52,6 +52,13 @@
    try{show(await chrome.runtime.sendMessage({action:"bridge_journal_approve",selected}))}
    catch{show({state:"error"})}
    finally{setJournalBusy(false)}
+  });
+  if(adopt)adopt.addEventListener("click",async()=>{
+   const selected=selectedMembers();
+   if(journalBusy||selected.length!==1)return;
+   setJournalBusy(true);
+   try{show(await chrome.runtime.sendMessage({action:"bridge_journal_approve",selected,adoptOpen:true}))}
+   catch{show({state:"error"})}finally{setJournalBusy(false)}
   });
   updateSelection();
   cancel.addEventListener("click",async()=>{try{show(await chrome.runtime.sendMessage({action:"bridge_journal_cancel"}))}catch{show({state:"error"})}});

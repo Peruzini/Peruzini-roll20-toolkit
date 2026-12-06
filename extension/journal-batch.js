@@ -37,7 +37,7 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
   return !!active&&!!g&&flight?.grantId===g.grantId&&active.grant.grantId===g.grantId&&t.campaignId===active.target.campaignId&&t.characterId===active.target.characterId&&await verify(g,t);
  };
  const cancel=async()=>{epoch++;await store.remove(KEY);await writer.clear();return {state:"journal_cancelled"}};
- const approve=async selected=>{
+ const approve=async(selected,adoptOpen=false)=>{
   if(busy)return {state:"journal_blocked",reason:"busy"};
   busy=true;const e=epoch;
   try{
@@ -48,21 +48,32 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
    const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>{try{const u=new URL(t.url);return u.origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(u.pathname)}catch{return false}});
    if(tabs.length!==1||!tabs[0].active)throw Error("editor_not_active");
    const t=tabs[0],g=scope.approve(p,selected.map(x=>x.characterId),{tabId:t.id,windowId:t.windowId,url:t.url},clock(),nonce());
-   // Require an empty visible dialog set before resetting an interrupted flight.
-   const r=await chromeApi.scripting.executeScript({target:{tabId:t.id,frameIds:[0]},func:()=>Array.from(document.querySelectorAll(".ui-dialog")).every(d=>!d.getClientRects().length||getComputedStyle(d).visibility==="hidden"||getComputedStyle(d).display==="none")});
-   if(r.length!==1||r[0].frameId!==0||r[0].result!==true)throw Error("close_open_dialogs");
+   if(adoptOpen!==false&&adoptOpen!==true)throw Error("selection_invalid");
+   if(adoptOpen&&selected.length!==1)throw Error("adopt_one_only");
+   // Normal batches still require no open dialogs. Adoption requires explicit
+   // local selection of precisely one already-open, matching native dialog.
+   const r=await chromeApi.scripting.executeScript({target:{tabId:t.id,frameIds:[0]},func:(expected)=>{
+    const dialogs=Array.from(document.querySelectorAll(".ui-dialog")).filter(d=>d.getClientRects().length&&getComputedStyle(d).visibility!=="hidden"&&getComputedStyle(d).display!=="none");
+    if(!expected)return dialogs.length===0;
+    if(dialogs.length!==1)return false;
+    const d=dialogs[0],markers=[d,...Array.from(d.querySelectorAll("[data-characterid],[data-character-id]")).filter(e=>e.closest(".ui-dialog")===d)];
+    const ids=markers.flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);
+    return ids.length>0&&ids.every(x=>x===expected);
+   },args:[adoptOpen?selected[0].characterId:""]});
+   if(r.length!==1||r[0].frameId!==0||r[0].result!==true)throw Error(adoptOpen?"adopt_dialog_unverified":"close_open_dialogs");
+   if(adoptOpen){g.adoptOpen=true;g.expiresAt=Math.min(g.expiresAt,clock()+5*60000);}
    // A previous uncertain flight is not silently cleared; require explicit
    // cancellation/recovery outside this candidate before new authorization.
    if(await get(INFLIGHT))throw Error("recovery_required");
    await writer.clear();if(e!==epoch)throw Error("cancelled");
    await store.set({[KEY]:g});
    if(e!==epoch){await store.remove(KEY);throw Error("cancelled")}
-   return {state:"journal_approved",count:g.members.length,expiresAt:g.expiresAt};
+   return {state:adoptOpen?"journal_adopt_approved":"journal_approved",count:g.members.length,expiresAt:g.expiresAt};
   }catch(e){return {state:"journal_blocked",reason:/^[a-z_]{1,60}$/.test(e?.message||"")?e.message:"approval_failed"}}
   finally{busy=false}
  };
  const authorizedInventory=async()=>{
-  const g=await get(KEY);if(!g||await get(INFLIGHT)||!await current(g))return null;
+  const g=await get(KEY);if(!g||g.adoptOpen===true||await get(INFLIGHT)||!await current(g))return null;
   const p=await inventory(),t=await chromeApi.tabs.get(g.context.tabId),ctx={tabId:t.id,windowId:t.windowId,url:t.url};
   if(!t.active||!scope.validPreview(p)||!Array.isArray(g.members)||!g.members.length||g.members.length>12||!g.members.every(m=>scope.permits(g,p,{campaignId:g.campaignId,characterId:m.characterId},ctx,clock()))||!await current(g)||await get(INFLIGHT))return null;
   return {campaignId:g.campaignId,folderName:p.folderName,missionFolderName:p.missionFolderName,members:g.members.map(m=>({characterId:m.characterId,characterName:m.characterName})),observedAt:clock(),expiresAt:g.expiresAt};
@@ -81,7 +92,7 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
    if(previous)return block(c,"journal_recovery_required");
    if(!g)return await manualExecute(c);
    managed=true;
-   if(!allowed(c)||!await verify(g,c.target))return block(c,"journal_scope_or_command_blocked");
+   if(!allowed(c)||g.adoptOpen===true&&c.type!=="read_open_sheet"||!await verify(g,c.target))return block(c,"journal_scope_or_command_blocked");
    await store.set({[INFLIGHT]:{grantId:g.grantId,requestId:c.requestId,target:c.target}});
    if(!await current(g))return block(c,"journal_grant_revoked");
    active={grant:g,target:c.target};
@@ -103,6 +114,7 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
    if(r?.diagnostic)await store.set({[DIAG]:{...r.diagnostic,...(operationFailure?{operationFailure}:{})}});
    if(r?.state!=="verified"){await store.remove(KEY);const d=r?.diagnostic,safe=x=>typeof x==="string"&&/^[a-z_]{1,60}$/.test(x)?x:"unknown";const context=d?":"+safe(d.cycle)+":"+safe(d.phase)+":"+safe(d.step):"";return block(c,("journal_"+(r?.recoveryRequired?"execution_uncertain":"navigation_blocked")+context+":"+safe(r?.reason)+(operationFailure?":"+operationFailure.reason:"")).slice(0,200))}
    await store.remove(INFLIGHT);
+   if(g.adoptOpen===true)await store.remove(KEY);
    // Existing server contracts require persistenceConfirmed:false in write
    // results. Do not modify payload; reopening was verified locally.
    return r.result;
