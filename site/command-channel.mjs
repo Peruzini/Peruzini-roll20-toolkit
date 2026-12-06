@@ -3,6 +3,7 @@
 import { validEdits, validRowAction } from './edit-contract.mjs';
 import { validSelection, validSelectedData } from './read-selection.mjs';
 import { validBatch, validBatchResult } from './batch-contract.mjs';
+import { validBuildSpec, validBuildResult } from './npc-build-contract.mjs';
 const VERSION="r20-bridge-1",TTL=60000,RESULT_TTL=30*60000,MAX_BYTES=128*1024,MAX_RECORDS=128,MAX_PENDING=4,MAX_STATE_BYTES=1500000,READ_RESERVE=MAX_BYTES+8192,SMALL_RESERVE=8192;
 const id=x=>typeof x==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(x);
 const uuid=x=>typeof x==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(x);
@@ -18,10 +19,10 @@ const same=(a,b)=>targetOk(a)&&targetOk(b)&&a.campaignId===b.campaignId&&a.chara
 const validJournalData=(d,now)=>exact(d,["campaignId","folderName","missionFolderName","members","observedAt","expiresAt"])&&d.campaignId===journalTarget.campaignId&&d.folderName==="Peruzini NPC"&&d.missionFolderName==="A Maldição de Porto Alvor"&&Number.isSafeInteger(d.observedAt)&&Number.isSafeInteger(d.expiresAt)&&d.observedAt<=now+5000&&d.expiresAt>now&&d.expiresAt>=d.observedAt&&d.expiresAt-d.observedAt<=1800000&&Array.isArray(d.members)&&d.members.length>=1&&d.members.length<=12&&new Set(d.members.map(m=>m?.characterId)).size===d.members.length&&d.members.every(m=>exact(m,["characterId","characterName"])&&id(m.characterId)&&m.characterId!==journalTarget.characterId&&typeof m.characterName==="string"&&m.characterName.length>0&&m.characterName.length<=160&&m.characterName.trim()===m.characterName&&!/[\u0000-\u001f]/.test(m.characterName));
 const fail=code=>Object.assign(Error(code),{code});
 const hash=async x=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(x))),b=>b.toString(16).padStart(2,"0")).join("");
-const writeType=t=>["edit_sheet_fields","manage_sheet_row","fill_backpack_weight","create_sheet_rows","create_npc_journal_entry"].includes(t);
+const writeType=t=>["edit_sheet_fields","manage_sheet_row","fill_backpack_weight","create_sheet_rows","create_npc_journal_entry","build_npc_sheet"].includes(t);
 const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).byteLength;
 const terminal=c=>["completed","acknowledged","expired_unclaimed","expired_claimed"].includes(c.phase);
-const reserveFor=c=>["manage_sheet_row","create_sheet_rows","create_npc_journal_entry"].includes(c.command.type)?SMALL_RESERVE:c.command.type==="edit_sheet_fields"&&Array.isArray(c.command.edits)?Math.min(READ_RESERVE,bytes(c.command.edits)+SMALL_RESERVE):READ_RESERVE;
+const reserveFor=c=>["manage_sheet_row","create_sheet_rows","create_npc_journal_entry","build_npc_sheet"].includes(c.command.type)?SMALL_RESERVE:c.command.type==="edit_sheet_fields"&&Array.isArray(c.command.edits)?Math.min(READ_RESERVE,bytes(c.command.edits)+SMALL_RESERVE):READ_RESERVE;
 const reservedBytes=list=>list.filter(c=>!terminal(c)||c.phase==="expired_claimed").reduce((n,c)=>n+reserveFor(c),0);
 const receiptOk=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
 const ackSummary=c=>({status:"acknowledged",requestId:c.command.requestId,retainUntil:c.retainUntil,resultStatus:c.resultStatus,mutationPossible:c.mutationPossible});
@@ -62,14 +63,15 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
  const authenticate=async (deviceId,token)=>{if(!uuid(deviceId)||typeof token!=="string"||! /^[0-9a-f]{64}$/.test(token))throw fail("unauthorized");return {deviceId,tokenHash:await hash(token)};};
  const guard=(s,now,a)=>{const d=s.device;if(!d||d.id!==a.deviceId||d.tokenHash!==a.tokenHash||d.expiresAt<=now)throw fail("unauthorized");};
  return {
-  async enqueue(owner,target,edits=null,rowAction=null,selection=null,rows=null,operationId=null,journal=false,treeQuery=null,createSpec=null){
+  async enqueue(owner,target,edits=null,rowAction=null,selection=null,rows=null,operationId=null,journal=false,treeQuery=null,createSpec=null,buildSpec=null){
+   if(buildSpec!==null&&(!validBuildSpec(buildSpec)||target?.campaignId!=="21274538"||!uuid(operationId)||journal!==false||[edits,rowAction,selection,rows,treeQuery,createSpec].some(x=>x!==null)||[journalTarget.characterId,treeTarget.characterId,createTarget.characterId].includes(target.characterId)))throw fail("invalid_target");
    if(createSpec!==null&&(!validCreateSpec(createSpec)||!same(target,createTarget)||!uuid(operationId)||journal!==false||[edits,rowAction,selection,rows,treeQuery].some(x=>x!==null)))throw fail("invalid_target");
    if(createSpec===null&&same(target,createTarget))throw fail("invalid_target");
    if(treeQuery!==null&&(!validTreeQuery(treeQuery)||!same(target,treeTarget)||journal!==false||[edits,rowAction,selection,rows,operationId].some(x=>x!==null)))throw fail("invalid_target");
    if(treeQuery===null&&same(target,treeTarget))throw fail("invalid_target");
    if(journal!==false&&(journal!==true||!same(target,journalTarget)||[edits,rowAction,selection,rows,operationId].some(x=>x!==null)))throw fail("invalid_target");
    if(!journal&&same(target,journalTarget))throw fail("invalid_target");
-   if(operationId!==null&&(rows===null&&createSpec===null||!uuid(operationId)))throw fail("invalid_operation_id");
+   if(operationId!==null&&(rows===null&&createSpec===null&&buildSpec===null||!uuid(operationId)))throw fail("invalid_operation_id");
    if(rows!==null&&(!validBatch(rows)||edits!==null||rowAction!==null||selection!==null))throw fail("invalid_batch");
    if(selection!==null&&(!validSelection(selection)||edits!==null||rowAction!==null))throw fail("invalid_selection");
    if(!targetOk(target))throw fail("invalid_target");
@@ -77,7 +79,7 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
    const requestId=operationId===null?makeId():operationId.toLowerCase();if(!uuid(requestId))throw fail("invalid_request_id");
    // Canonicalize object keys, not array order or text, for a stable retry digest.
    const canonical=v=>Array.isArray(v)?v.map(canonical):object(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
-   const operationDigest=operationId===null?null:await hash(JSON.stringify(canonical(createSpec===null?{target,rows}:{target,createSpec})));
+   const operationDigest=operationId===null?null:await hash(JSON.stringify(canonical(buildSpec!==null?{target,buildSpec}:createSpec===null?{target,rows}:{target,createSpec})));
    return tx(owner,(s,now)=>{
     const list=records(s);
     const existing=list.find(c=>c.command.requestId===requestId);
@@ -88,7 +90,7 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
     const d=s.device;if(!d||d.expiresAt<=now||!Number.isSafeInteger(d.lastSeen)||d.lastSeen>now||now-d.lastSeen>90000)throw fail("device_offline");if(list.filter(c=>c.phase!=="acknowledged").length>=MAX_RECORDS)throw fail("queue_capacity");
     if(list.filter(c=>!terminal(c)).length>=MAX_PENDING)throw fail("command_busy");
     if(list.some(c=>c.command.requestId===requestId))throw fail("invalid_request_id");
-    const command={version:VERSION,requestId,type:createSpec!==null?"create_npc_journal_entry":treeQuery!==null?"read_npc_folder_tree":journal?"read_authorized_journal":rows!==null?"create_sheet_rows":rowAction!==null?"manage_sheet_row":edits===null?"read_open_sheet":"edit_sheet_fields",target,...(createSpec===null?{}:{createSpec}),...(treeQuery===null?{}:{treeQuery}),...(edits===null?{}:{edits}),...(rowAction===null?{}:{rowAction}),...(selection===null?{}:{selection}),...(rows===null?{}:{rows}),issuedAt:now,expiresAt:now+(edits===null&&rowAction===null&&rows===null&&createSpec===null?TTL:120000)};
+    const command={version:VERSION,requestId,type:buildSpec!==null?"build_npc_sheet":createSpec!==null?"create_npc_journal_entry":treeQuery!==null?"read_npc_folder_tree":journal?"read_authorized_journal":rows!==null?"create_sheet_rows":rowAction!==null?"manage_sheet_row":edits===null?"read_open_sheet":"edit_sheet_fields",target,...(buildSpec===null?{}:{buildSpec}),...(createSpec===null?{}:{createSpec}),...(treeQuery===null?{}:{treeQuery}),...(edits===null?{}:{edits}),...(rowAction===null?{}:{rowAction}),...(selection===null?{}:{selection}),...(rows===null?{}:{rows}),issuedAt:now,expiresAt:now+(buildSpec!==null?240000:edits===null&&rowAction===null&&rows===null&&createSpec===null?TTL:120000)};
     const next=withRecords(s,[...list,{phase:"queued",deviceId:d.id,command,...(operationDigest===null?{}:{operationDigest})}]);
     const reserved=reservedBytes(records(next));
     if(bytes(next)+reserved>MAX_STATE_BYTES)throw fail("queue_capacity");
@@ -117,7 +119,9 @@ export function createCommandChannel({store,clock=Date.now,makeId=()=>crypto.ran
     if(!exact(result,["version","requestId","status","target","data","error"])||result.version!==VERSION||result.requestId!==cmd.requestId||!same(result.target,cmd.target)||!["ok","unavailable","identity_mismatch","ambiguous","error"].includes(result.status))throw fail("invalid_result");
     if(result.status==="ok"){
      const d=result.data;
-     if(cmd.type==="create_npc_journal_entry"){
+     if(cmd.type==="build_npc_sheet"){
+      if(result.error!==null||!validBuildResult(d,cmd.buildSpec))throw fail("invalid_result");
+     }else if(cmd.type==="create_npc_journal_entry"){
       if(result.error!==null||!validCreateData(d,cmd.createSpec))throw fail("invalid_result");
      }else if(cmd.type==="read_npc_folder_tree"){
       if(result.error!==null||!validTreeData(d,now,cmd.treeQuery))throw fail("invalid_result");

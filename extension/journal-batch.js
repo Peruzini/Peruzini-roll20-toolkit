@@ -1,5 +1,6 @@
 (function(root){"use strict";
 const scope=typeof module!=="undefined"&&module.exports?require("./journal-scope.js"):root.PeruziniJournalScope;
+const buildContract=typeof module!=="undefined"&&module.exports?require("./npc-build-contract.js"):root.PeruziniNpcBuildContract;
 const router=typeof module!=="undefined"&&module.exports?require("./operation-router.js"):root.PeruziniOperationRouter;
 const KEY="peruziniJournalBatch10C",INFLIGHT="peruziniJournalBatchFlight10C",DIAG="peruziniJournalDiagnostic10D10";
 const groups=new Set(["npctrait","npcaction","npcbonusaction","npcreaction","npcaction-l","npcaction-m"]);
@@ -13,7 +14,7 @@ function allowed(c){
  // the existing batch writer with anchors, duplicate check and readback.
  return false;
 }
-function createController({chromeApi,enabled,writer,manualExecute,navigatorFactory,inventory=()=>scope.preview({chromeApi,enabled}),clock=Date.now,nonce=()=>crypto.randomUUID(),folderPolicy=null,createEntry=null}){
+function createController({chromeApi,enabled,writer,manualExecute,navigatorFactory,inventory=()=>scope.preview({chromeApi,enabled}),clock=Date.now,nonce=()=>crypto.randomUUID(),folderPolicy=null,createEntry=null,buildNpc=null}){
  const store=chromeApi.storage.session;
  let busy=false,epoch=0,active=null;
  const get=async k=>(await store.get(k))[k];
@@ -100,26 +101,29 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
     const data=await authorizedInventory();if(!data||clock()>=c.expiresAt)return block(c,"journal_inventory_not_authorized");
     return {version:c.version,requestId:c.requestId,target:c.target,status:"ok",data,error:null};
    }
+   const composed=c?.type==="build_npc_sheet";
+   if(composed&&(!buildNpc||!buildContract.validBuildCommand(c,clock())||await get(KEY)))return block(c,"npc_build_scope_blocked");
    const previous=await flight();
    let g=await get(KEY);
    if(!previous&&!g&&folderPolicy)g=await folderPolicy.resolve(c.target,c.expiresAt,true);
    const route=router.selectRoute(c,{grant:g,recovery:previous});
    if(route==="recovery")return block(c,"journal_recovery_required");
+   if(composed&&g?.persistent!==true)return block(c,"npc_build_scope_blocked");
    if(route==="manual_sheet")return await manualExecute(c);
    managed=true;persistent=g.persistent===true;
-   if(!allowed(c)||g.adoptOpen===true&&c.type!=="read_open_sheet"||!await verify(g,c.target))return block(c,"journal_scope_or_command_blocked");
+   if((!composed&&!allowed(c))||g.adoptOpen===true&&c.type!=="read_open_sheet"||!await verify(g,c.target))return block(c,"journal_scope_or_command_blocked");
    if(persistent){if(!await folderPolicy.begin(g,c.requestId,c.target))return block(c,"journal_scope_or_command_blocked");}
    else await store.set({[INFLIGHT]:{grantId:g.grantId,requestId:c.requestId,target:c.target}});
    if(!await current(g))return block(c,"journal_grant_revoked");
    active={grant:g,target:c.target};
-   const nav=navigatorFactory(current,persistent?verify:null);let operationFailure=null;
-   const r=await nav.roundTrip(g,c.target,async guard=>{
+   const nav=navigatorFactory(current,persistent?verify:null,composed?240000:110000);let operationFailure=null;
+   const r=await nav.roundTrip(g,c.target,async (guard,deadline)=>{
     await guard();if(!await authorize(c.target))throw Error("grant_revoked");
     if(c.type!=="read_open_sheet"){
      const a=await writer.arm();if(a?.state!=="write_enabled")throw Error("writer_arm_failed");
      await guard();if(!await authorize(c.target))throw Error("grant_revoked");
     }
-    const result=await manualExecute(c);
+    const result=composed?await buildNpc(c,async()=>{await guard();if(!await authorize(c.target))throw Error("grant_revoked");},deadline):await manualExecute(c);
     if(result?.status!=="ok"||result?.data?.outcome==="partial"){
      const partialRow=result?.data?.outcome==="partial"&&Array.isArray(result.data.rows)?result.data.rows.find(r=>r?.status==="uncertain"||r?.status==="blocked"):null;
      const partialReason=typeof partialRow?.error==="string"&&partialRow.error.length<=145&&/^(?:fill:fill_failed:(?:preflight\[\d{1,2}\]:[a-z_]{1,64}(?::[a-z][a-z0-9_]{0,63})?|write_uncertain_read_before_retry:[a-z_]{1,40}:[a-z_]{1,64}|write_session_missing|identity_changed|unclassified)|(?:preflight|recover_preflight|create|read_new_row|read_recovery_row|fill|verify):(?:deadline|read_failed|read_scope|session_or_deadline|anchor_unobserved|ambiguous_existing|blank_existing_row|create_failed|row_id_missing|new_row_unobserved|new_anchor_not_blank|new_field_unobserved|readback_mismatch|recovery_anchor_mismatch|recovery_value_mismatch|operation_failed))$/.test(partialRow.error)?partialRow.error:null;

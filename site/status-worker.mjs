@@ -1,6 +1,7 @@
 import { createCommandChannel, validTreeQuery, validCreateSpec } from './command-channel.mjs';
 import { scalarSections, repeatingGroups, validSelection } from './read-selection.mjs';
 import { anchors, validBatch } from './batch-contract.mjs';
+import { validBuildSpec, fields as npcBuildFields, rowGroups as npcBuildGroups } from './npc-build-contract.mjs';
 import { createCommandRoutes } from './command-routes.mjs';
 import { createPairing } from './pairing-core.mjs';
 import { createPairingRoutes } from './pairing-routes.mjs';
@@ -43,6 +44,7 @@ const commandTools = [
 const journalTool={name:"consultar_inventario_autorizado",description:"Consulta somente nomes e IDs dos NPCs do lote local ativo em Porto Alvor. Sem argumentos, enfileira leitura; com requestId, recupera o resultado (waitMs opcional até 8000). Não abre fichas nem amplia autorização. Dados refletem o lote no instante da coleta.",inputSchema:{type:"object",properties:{requestId:{type:"string",format:"uuid"},waitMs:{type:"integer",minimum:0,maximum:8000}},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false}};
 const treeTool={name:"consultar_arvore_npc",description:"Consulta pastas e fichas candidatas na árvore Peruzini NPC autorizada localmente. Expande somente subpastas dessa raiz; não abre fichas. Sem requestId enfileira página (offset padrão 0, limit padrão 100); use snapshot da página anterior para consistência. Com requestId coleta resultado. Modo NPC é confirmado antes de qualquer edição.",inputSchema:{type:"object",properties:{offset:{type:"integer",minimum:0,maximum:2000},limit:{type:"integer",minimum:1,maximum:100},snapshot:{type:"string",pattern:"^[a-f0-9]{64}$"},requestId:{type:"string",format:"uuid"},waitMs:{type:"integer",minimum:0,maximum:8000}},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false}};
 const createJournalTool={name:"criar_item_journal_npc",description:"Cria uma subpasta ou novo NPC na pasta autorizada por ID. Use consultar_arvore_npc para localizar o pai. operationId UUID obrigatório; reutilize somente para consultar a mesma operação, nunca repetir resultado incerto. Requer interface nativa reconhecida e autorização persistente. Colete com obter_resultado_escrita. Não altera PCs existentes.",inputSchema:{type:"object",properties:{kind:{type:"string",enum:["folder","npc"]},parentFolderId:campaignIdSchema,name:{type:"string",minLength:1,maxLength:160},operationId:{type:"string",format:"uuid"}},required:["kind","parentFolderId","name","operationId"],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true}};
+const buildNpcTool={name:"construir_ficha_npc",description:"Preenche campos e registros de um NPC existente, dentro de Peruzini NPC autorizado, em uma única abertura e sessão. Campos omitidos preservados; linhas com nome/alias correspondente são conciliadas, linhas não mencionadas preservadas. Use ID real do NPC, operationId UUID, fields e rows. Colete com obter_resultado_escrita; falha incerta exige leitura, não repetição. Não cria personagem nem modifica PC.",inputSchema:{type:"object",properties:{campaignId:campaignIdSchema,characterId:campaignIdSchema,operationId:{type:"string",format:"uuid"},fields:{type:"object",properties:Object.fromEntries(npcBuildFields.map(k=>[k,{type:"string",maxLength:8192}])),additionalProperties:false},rows:{type:"array",maxItems:12,items:{type:"object",properties:{section:{type:"string",enum:Object.keys(npcBuildGroups)},fields:{type:"object",additionalProperties:{type:["string","boolean"]}},aliases:{type:"array",maxItems:8,items:{type:"string",maxLength:512}}},required:["section","fields"],additionalProperties:false}}},required:["campaignId","characterId","operationId","fields","rows"],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true}};
 const writeTools = [
   {
     name: 'editar_campos_ficha',
@@ -128,10 +130,17 @@ async function handleMcp(request, env) {
     case 'server/discover':
       return result({ supportedVersions: [protocolVersion], capabilities: { tools: {} } });
     case 'tools/list':
-      return result({ tools: [tool, ...commandTools, ...writeTools, acknowledgeTool, batchTool,journalTool,treeTool,createJournalTool] });
+      return result({ tools: [tool, ...commandTools, ...writeTools, acknowledgeTool, batchTool,journalTool,treeTool,createJournalTool,buildNpcTool] });
     case 'tools/call': {
       const name = message.params?.name;
-      if ([...commandTools,...writeTools,acknowledgeTool,batchTool,journalTool,treeTool,createJournalTool].some(t=>t.name===name)) {
+      if ([...commandTools,...writeTools,acknowledgeTool,batchTool,journalTool,treeTool,createJournalTool,buildNpcTool].some(t=>t.name===name)) {
+        if(name===buildNpcTool.name){
+          const a=message.params.arguments;
+          if(!a||typeof a!=="object"||Array.isArray(a)||Object.keys(a).length!==5||a.campaignId!=="21274538"||typeof a.characterId!=="string"||typeof a.operationId!=="string"||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(a.operationId)||!validBuildSpec({fields:a.fields,rows:a.rows}))return error(-32602,"Argumentos inválidos");
+          const owner=ownerForRequest(request,env);if(!owner)return result({isError:true,content:[{type:"text",text:"Acesso reservado ao proprietário autenticado."}]});
+          try{const channel=createCommandChannel({store:createD1Store(env.DB)}),response=await channel.enqueue(owner,{campaignId:a.campaignId,characterId:a.characterId},null,null,null,null,a.operationId,false,null,null,{fields:a.fields,rows:a.rows});return result({content:[{type:"text",text:JSON.stringify(response)}],structuredContent:response});}
+          catch(e){const reason=["device_offline","command_busy","queue_capacity","invalid_target","invalid_operation_id","operation_conflict"].includes(e.code)?e.code:"service_unavailable";return result({isError:true,content:[{type:"text",text:reason}],structuredContent:{status:"error",reason}});}
+        }
         if(name===createJournalTool.name){
           const a=message.params.arguments;
           if(!a||typeof a!=="object"||Array.isArray(a)||Object.keys(a).length!==4||!validCreateSpec({kind:a.kind,parentFolderId:a.parentFolderId,name:a.name})||typeof a.operationId!=="string"||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(a.operationId))return error(-32602,"Argumentos inválidos");

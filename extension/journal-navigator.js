@@ -159,7 +159,7 @@ function comparable(data){
  const repeated=Object.fromEntries(Object.entries(data.repeated).map(([k,g])=>[k,{...g,rows:[...g.rows].sort((a,b)=>a.rowId.localeCompare(b.rowId))}]));
  return JSON.stringify(canonical({sections:data.sections,repeated,native}));
 }
-function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),nonce=()=>crypto.randomUUID(),inventory=()=>scope.preview({chromeApi,enabled}),scopeCheck=null}){
+function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),nonce=()=>crypto.randomUUID(),inventory=()=>scope.preview({chromeApi,enabled}),scopeCheck=null,operationBudgetMs=110000}){
  // No remote grants or persistence in 10B. Caller must serialize with writer.
  let busy=false,blocked=false;
  const run=async(grant,target,operation=null,commandDeadline=Infinity)=>{
@@ -168,7 +168,7 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
   const mark=(next,state="enter")=>{step=next;trace.push({cycle,phase,step,state,ms:Math.max(0,Math.min(120000,clock()-started))});if(trace.length>40)trace.shift();};
   const classify=e=>{const m=String(e?.message??"");if(/^[a-z_]{1,60}$/.test(m))return m;const known=[[/frame (?:was |has been )?removed|no frame with id|frame not found/i,"frame_removed"],[/cannot access contents|missing host permission|cannot access a chrome/i,"host_access_denied"],[/extension context invalidated/i,"extension_context_invalidated"],[/Identidade não confirmada/i,"reader_identity_missing"],[/Alvo mudou durante a leitura/i,"reader_identity_changed_during"],[/Alvo mudou após leitura/i,"reader_identity_changed_after"],[/Campos indisponíveis/i,"reader_fields_unavailable"],[/Modo de ficha mudou/i,"reader_mode_changed"],[/Cannot read properties of undefined|Cannot read properties of null/i,"missing_property"],[/is not a function/i,"not_a_function"],[/not iterable/i,"not_iterable"],[/is not defined/i,"reference_missing"]];for(const [pattern,code] of known)if(pattern.test(m))return code;return ["TypeError","ReferenceError","RangeError","SyntaxError","DOMException"].includes(e?.name)?e.name.toLowerCase():"unexpected_exception";};
   const detail=(reason)=>({cycle,phase,step,reason,trace:trace.slice(-24),dialogStructure,...(hitTest?{hitTest}:{})});
-  const deadline=Math.min(grant?.expiresAt??0,commandDeadline,clock()+(operation?110000:60000));
+  const deadline=Math.min(grant?.expiresAt??0,commandDeadline,clock()+(operation?operationBudgetMs:60000));
   const requireLive=async()=>{
    if(clock()>=deadline||!await enabled()||!await grantCurrent(grant))throw Error("grant_revoked_or_expired");
    const t=await chromeApi.tabs.get(grant.context.tabId);
@@ -252,7 +252,7 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
     if(await call("adopt",token)!=="claimed")throw Error("adopt_unconfirmed");
     await assertSheet(token);
    }else await open(token);
-   if(operation){phase="operation";mark("invoke_command");result=await operation(async()=>{await assertSheet(token);mark("invoke_command");});mark("invoke_command","returned");if(result?.status!=="ok"||result?.data?.outcome==="partial")throw Error("operation_incomplete");await assertSheet(token);}
+   if(operation){phase="operation";mark("invoke_command");result=await operation(async()=>{await assertSheet(token);mark("invoke_command");},deadline);mark("invoke_command","returned");if(result?.status!=="ok"||result?.data?.outcome==="partial")throw Error("operation_incomplete");await assertSheet(token);}
    // Normal operational commands already validate their own requested data.
    // Close exactly once; no full-sheet export or redundant reopening.
    // Only explicit adoption (or the standalone diagnostic without a command)

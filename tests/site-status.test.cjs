@@ -39,9 +39,9 @@ test('discovers the protocol and exposes read-only tools and generic field editi
   assert.deepEqual(discovery.supportedVersions, ['2026-07-28']);
   assert.deepEqual(discovery.capabilities, { tools: {} });
   const { result: { tools } } = await call('tools/list');
-  assert.deepEqual(tools.map(({ name }) => name), ['status_conexao','solicitar_leitura_ficha','obter_leitura_ficha','editar_campos_ficha','gerenciar_linhas_ficha','obter_resultado_escrita','confirmar_consumo_resultado','criar_registros_em_lote','consultar_inventario_autorizado','consultar_arvore_npc','criar_item_journal_npc']);
-  assert.deepEqual(tools.filter(t=>t.annotations.readOnlyHint===false).map(t=>t.name),['editar_campos_ficha','gerenciar_linhas_ficha','confirmar_consumo_resultado','criar_registros_em_lote']);
-  assert.deepEqual(tools.filter(t=>t.annotations.destructiveHint===true).map(t=>t.name),['editar_campos_ficha','gerenciar_linhas_ficha','confirmar_consumo_resultado','criar_registros_em_lote']);
+  assert.deepEqual(tools.map(({ name }) => name), ['status_conexao','solicitar_leitura_ficha','obter_leitura_ficha','editar_campos_ficha','gerenciar_linhas_ficha','obter_resultado_escrita','confirmar_consumo_resultado','criar_registros_em_lote','consultar_inventario_autorizado','consultar_arvore_npc','criar_item_journal_npc','construir_ficha_npc']);
+  assert.deepEqual(tools.filter(t=>t.annotations.readOnlyHint===false).map(t=>t.name),['editar_campos_ficha','gerenciar_linhas_ficha','confirmar_consumo_resultado','criar_registros_em_lote','criar_item_journal_npc','construir_ficha_npc']);
+  assert.deepEqual(tools.filter(t=>t.annotations.destructiveHint===true).map(t=>t.name),['editar_campos_ficha','gerenciar_linhas_ficha','confirmar_consumo_resultado','criar_registros_em_lote','construir_ficha_npc']);
 });
 
 test('checks durable status without claiming a Chrome connection', async (t) => {
