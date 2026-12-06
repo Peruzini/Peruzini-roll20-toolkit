@@ -13,10 +13,11 @@ function allowed(c){
  // the existing batch writer with anchors, duplicate check and readback.
  return false;
 }
-function createController({chromeApi,enabled,writer,manualExecute,navigatorFactory,inventory=()=>scope.preview({chromeApi,enabled}),clock=Date.now,nonce=()=>crypto.randomUUID()}){
+function createController({chromeApi,enabled,writer,manualExecute,navigatorFactory,inventory=()=>scope.preview({chromeApi,enabled}),clock=Date.now,nonce=()=>crypto.randomUUID(),folderPolicy=null}){
  const store=chromeApi.storage.session;
  let busy=false,epoch=0,active=null;
  const get=async k=>(await store.get(k))[k];
+ const flight=async()=>await get(INFLIGHT)||await folderPolicy?.flight();
  const block=(c,reason)=>({version:c.version,requestId:c.requestId,target:c.target,status:"error",data:null,error:reason});
  // Preserve only known, machine-generated error formats; never echo text,
  // field values, arbitrary exception messages or full mutation payloads.
@@ -26,16 +27,17 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
   if(!safe.test(value))return null;
   return value;
  };
- const current=async g=>{const live=await get(KEY);return !!g&&live?.grantId===g.grantId&&JSON.stringify(live)===JSON.stringify(g)&&clock()<g.expiresAt&&await enabled()};
+ const current=async g=>{if(g?.persistent===true)return !!folderPolicy&&await folderPolicy.current(g);const live=await get(KEY);return !!g&&live?.grantId===g.grantId&&JSON.stringify(live)===JSON.stringify(g)&&clock()<g.expiresAt&&await enabled()};
  const verify=async(g,t)=>{
+  if(g?.persistent===true)return !!folderPolicy&&await folderPolicy.verify(g,t);
   if(!await current(g))return false;
   const p=await inventory();const tab=await chromeApi.tabs.get(g.context.tabId);
   return scope.permits(g,p,t,{tabId:tab.id,windowId:tab.windowId,url:tab.url},clock())&&tab.active&&await current(g);
  };
  const authorize=async t=>{
-  const g=await get(KEY),flight=await get(INFLIGHT);
-  if(!g&&!flight)return true;
-  return !!active&&!!g&&flight?.grantId===g.grantId&&active.grant.grantId===g.grantId&&t.campaignId===active.target.campaignId&&t.characterId===active.target.characterId&&await verify(g,t);
+  const g=active?.grant??await get(KEY),f=await flight();
+  if(!g&&!f)return true;
+  return !!active&&!!g&&f?.grantId===g.grantId&&active.grant.grantId===g.grantId&&t.campaignId===active.target.campaignId&&t.characterId===active.target.characterId&&await verify(g,t);
  };
  const cancel=async()=>{epoch++;await store.remove(KEY);await writer.clear();return {state:"journal_cancelled"}};
  const approve=async(selected,adoptOpen=false)=>{
@@ -65,7 +67,7 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
    if(adoptOpen){g.adoptOpen=true;g.expiresAt=Math.min(g.expiresAt,clock()+5*60000);}
    // A previous uncertain flight is not silently cleared; require explicit
    // cancellation/recovery outside this candidate before new authorization.
-   if(await get(INFLIGHT))throw Error("recovery_required");
+   if(await flight())throw Error("recovery_required");
    await writer.clear();if(e!==epoch)throw Error("cancelled");
    await store.set({[KEY]:g});
    if(e!==epoch){await store.remove(KEY);throw Error("cancelled")}
@@ -74,31 +76,34 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
   finally{busy=false}
  };
  const authorizedInventory=async()=>{
-  const g=await get(KEY);if(!g||g.adoptOpen===true||await get(INFLIGHT)||!await current(g))return null;
+  const g=await get(KEY);if(!g||g.adoptOpen===true||await flight()||!await current(g))return null;
   const p=await inventory(),t=await chromeApi.tabs.get(g.context.tabId),ctx={tabId:t.id,windowId:t.windowId,url:t.url};
-  if(!t.active||!scope.validPreview(p)||!Array.isArray(g.members)||!g.members.length||g.members.length>12||!g.members.every(m=>scope.permits(g,p,{campaignId:g.campaignId,characterId:m.characterId},ctx,clock()))||!await current(g)||await get(INFLIGHT))return null;
+  if(!t.active||!scope.validPreview(p)||!Array.isArray(g.members)||!g.members.length||g.members.length>12||!g.members.every(m=>scope.permits(g,p,{campaignId:g.campaignId,characterId:m.characterId},ctx,clock()))||!await current(g)||await flight())return null;
   return {campaignId:g.campaignId,folderName:p.folderName,missionFolderName:p.missionFolderName,members:g.members.map(m=>({characterId:m.characterId,characterName:m.characterName})),observedAt:clock(),expiresAt:g.expiresAt};
  };
  const verifyInventoryResult=async result=>{try{const data=await authorizedInventory(),d=result?.data;return !!data&&!!d&&data.campaignId===d.campaignId&&data.folderName===d.folderName&&data.missionFolderName===d.missionFolderName&&data.expiresAt===d.expiresAt&&JSON.stringify(data.members)===JSON.stringify(d.members)&&Number.isSafeInteger(d.observedAt)&&d.observedAt<=clock()&&d.expiresAt>clock()}catch{return false}};
  const execute=async c=>{
   if(busy)return block(c,"journal_busy");busy=true;
-  let managed=false;
+  let managed=false,persistent=false;
   try{
    if(router.selectRoute(c)==="npc_inventory"){
     if(c.version!=="r20-bridge-1"||!Number.isSafeInteger(c.expiresAt)||c.expiresAt<=clock()||c.target?.campaignId!==scope.CAMPAIGN||c.target?.characterId!=="journal-authorized")return block(c,"journal_inventory_command_invalid");
     const data=await authorizedInventory();if(!data||clock()>=c.expiresAt)return block(c,"journal_inventory_not_authorized");
     return {version:c.version,requestId:c.requestId,target:c.target,status:"ok",data,error:null};
    }
-   const g=await get(KEY),previous=await get(INFLIGHT);
+   const previous=await flight();
+   let g=await get(KEY);
+   if(!previous&&!g&&folderPolicy)g=await folderPolicy.resolve(c.target,c.expiresAt);
    const route=router.selectRoute(c,{grant:g,recovery:previous});
    if(route==="recovery")return block(c,"journal_recovery_required");
    if(route==="manual_sheet")return await manualExecute(c);
-   managed=true;
+   managed=true;persistent=g.persistent===true;
    if(!allowed(c)||g.adoptOpen===true&&c.type!=="read_open_sheet"||!await verify(g,c.target))return block(c,"journal_scope_or_command_blocked");
-   await store.set({[INFLIGHT]:{grantId:g.grantId,requestId:c.requestId,target:c.target}});
+   if(persistent){if(!await folderPolicy.begin(g,c.requestId,c.target))return block(c,"journal_scope_or_command_blocked");}
+   else await store.set({[INFLIGHT]:{grantId:g.grantId,requestId:c.requestId,target:c.target}});
    if(!await current(g))return block(c,"journal_grant_revoked");
    active={grant:g,target:c.target};
-   const nav=navigatorFactory(current);let operationFailure=null;
+   const nav=navigatorFactory(current,persistent?verify:null);let operationFailure=null;
    const r=await nav.roundTrip(g,c.target,async guard=>{
     await guard();if(!await authorize(c.target))throw Error("grant_revoked");
     if(c.type!=="read_open_sheet"){
@@ -116,21 +121,24 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
     await writer.clear();return result;
    },c.expiresAt);
    if(r?.diagnostic)await store.set({[DIAG]:{...r.diagnostic,...(operationFailure?{operationFailure}:{})}});
-   if(r?.state!=="verified"){await store.remove(KEY);const d=r?.diagnostic,safe=x=>typeof x==="string"&&/^[a-z_]{1,60}$/.test(x)?x:"unknown";const context=d?":"+safe(d.cycle)+":"+safe(d.phase)+":"+safe(d.step):"";return block(c,("journal_"+(r?.recoveryRequired?"execution_uncertain":"navigation_blocked")+context+":"+safe(r?.reason)+(operationFailure?":"+operationFailure.reason:"")).slice(0,200))}
-   await store.remove(INFLIGHT);
+   if(r?.state!=="verified"){if(!persistent)await store.remove(KEY);const d=r?.diagnostic,safe=x=>typeof x==="string"&&/^[a-z_]{1,60}$/.test(x)?x:"unknown";const context=d?":"+safe(d.cycle)+":"+safe(d.phase)+":"+safe(d.step):"";return block(c,("journal_"+(r?.recoveryRequired?"execution_uncertain":"navigation_blocked")+context+":"+safe(r?.reason)+(operationFailure?":"+operationFailure.reason:"")).slice(0,200))}
+   if(persistent)await folderPolicy.clearFlight();else await store.remove(INFLIGHT);
    if(g.adoptOpen===true)await store.remove(KEY);
    // Preserve the existing wire result. Normal commands verify their edited
    // fields and close the owned dialog; only explicit diagnostics reopen.
    return r.result;
-  }catch{if(managed)await store.remove(KEY);return block(c,managed?"journal_execution_uncertain":"manual_execution_failed")}
+  }catch{if(managed&&!persistent)await store.remove(KEY);return block(c,managed?"journal_execution_uncertain":"manual_execution_failed")}
   finally{active=null;if(managed)await writer.clear();busy=false}
  };
- const manualArm=async()=>{if(busy||await get(KEY)||await get(INFLIGHT))return {state:"write_blocked",reason:"journal_active_or_recovery"};busy=true;try{return await writer.arm()}finally{busy=false}};
- const status=async()=>{const g=await get(KEY),f=await get(INFLIGHT);return {state:f?"journal_recovery_required":g&&clock()<g.expiresAt?"journal_approved":"journal_idle",count:g?.members?.length??0,expiresAt:g?.expiresAt??null,diagnostic:(await get(DIAG))??null}};
+ const manualArm=async()=>{if(busy||await get(KEY)||await flight())return {state:"write_blocked",reason:"journal_active_or_recovery"};busy=true;try{return await writer.arm()}finally{busy=false}};
+ const status=async()=>{const g=await get(KEY),f=await flight();return {state:f?"journal_recovery_required":g&&clock()<g.expiresAt?"journal_approved":"journal_idle",count:g?.members?.length??0,expiresAt:g?.expiresAt??null,diagnostic:(await get(DIAG))??null}};
  // Explicit recovery button only clears local lock after all dialogs are
  // closed; no write retry or deletion. User must inspect prior outcome first.
- const recover=async()=>{if(busy)return {state:"journal_blocked",reason:"busy"};busy=true;try{if(await get(KEY))return {state:"journal_blocked",reason:"cancel_first"};const flight=await get(INFLIGHT);if(!flight)return {state:"journal_idle"};const p=await inventory();if(!scope.validPreview(p))return {state:"journal_blocked",reason:"journal_unverified"};const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>{try{return new URL(t.url).origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(new URL(t.url).pathname)}catch{return false}});if(tabs.length!==1||!tabs[0].active)return {state:"journal_blocked",reason:"editor_not_active"};const r=await chromeApi.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:()=>{const open=Array.from(document.querySelectorAll(".ui-dialog")).some(d=>d.getClientRects().length&&getComputedStyle(d).visibility!=="hidden"&&getComputedStyle(d).display!=="none");if(open)return false;delete globalThis.__peruziniJournalNavigator10B;return true}});if(r.length!==1||r[0].frameId!==0||r[0].result!==true)return {state:"journal_blocked",reason:"close_open_dialogs"};await writer.clear();await store.remove(INFLIGHT);return {state:"journal_idle"}}finally{busy=false}};
- return {approve,cancel,execute,authorize,manualArm,status,recover,verifyInventoryResult};
+ const recover=async()=>{if(busy)return {state:"journal_blocked",reason:"busy"};busy=true;try{if(await get(KEY))return {state:"journal_blocked",reason:"cancel_first"};const persistentFlight=await folderPolicy?.flight(),pending=await get(INFLIGHT)||persistentFlight;if(!pending)return {state:"journal_idle"};if(persistentFlight){if(!await folderPolicy.recoveryScope(persistentFlight))return {state:"journal_blocked",reason:"journal_unverified"};}else{const p=await inventory();if(!scope.validPreview(p))return {state:"journal_blocked",reason:"journal_unverified"};}const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>{try{return new URL(t.url).origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(new URL(t.url).pathname)}catch{return false}});if(tabs.length!==1||!tabs[0].active)return {state:"journal_blocked",reason:"editor_not_active"};const r=await chromeApi.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:()=>{const open=Array.from(document.querySelectorAll(".ui-dialog")).some(d=>d.getClientRects().length&&getComputedStyle(d).visibility!=="hidden"&&getComputedStyle(d).display!=="none");if(open)return false;delete globalThis.__peruziniJournalNavigator10B;return true}});if(r.length!==1||r[0].frameId!==0||r[0].result!==true)return {state:"journal_blocked",reason:"close_open_dialogs"};await writer.clear();await store.remove(INFLIGHT);if(persistentFlight)await folderPolicy.clearFlight();return {state:"journal_idle"}}finally{busy=false}};
+ const approveFolder=async()=>{if(busy||await get(KEY)||await flight())return {state:"journal_blocked",reason:"journal_active_or_recovery"};busy=true;try{return await folderPolicy?.approve()??{state:"journal_blocked",reason:"folder_unavailable"}}finally{busy=false}};
+ const revokeFolder=async()=>{if(!folderPolicy)return {state:"npc_folder_idle"};const r=await folderPolicy.revoke();if(active?.grant?.persistent)await writer.clear();return r};
+ const folderStatus=async()=>await folderPolicy?.status()??{state:"npc_folder_idle"};
+ return {approve,cancel,execute,authorize,manualArm,status,recover,verifyInventoryResult,approveFolder,revokeFolder,folderStatus};
 }
 const api={createController,allowed,KEY,INFLIGHT,DIAG};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniJournalBatch=api;
 })(globalThis);

@@ -159,7 +159,7 @@ function comparable(data){
  const repeated=Object.fromEntries(Object.entries(data.repeated).map(([k,g])=>[k,{...g,rows:[...g.rows].sort((a,b)=>a.rowId.localeCompare(b.rowId))}]));
  return JSON.stringify(canonical({sections:data.sections,repeated,native}));
 }
-function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),nonce=()=>crypto.randomUUID(),inventory=()=>scope.preview({chromeApi,enabled})}){
+function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),nonce=()=>crypto.randomUUID(),inventory=()=>scope.preview({chromeApi,enabled}),scopeCheck=null}){
  // No remote grants or persistence in 10B. Caller must serialize with writer.
  let busy=false,blocked=false;
  const run=async(grant,target,operation=null,commandDeadline=Infinity)=>{
@@ -171,8 +171,9 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
   const deadline=Math.min(grant?.expiresAt??0,commandDeadline,clock()+(operation?110000:60000));
   const requireLive=async()=>{
    if(clock()>=deadline||!await enabled()||!await grantCurrent(grant))throw Error("grant_revoked_or_expired");
-   const p=await inventory();const t=await chromeApi.tabs.get(grant.context.tabId);
-   if(!scope.permits(grant,p,target,{tabId:t.id,windowId:t.windowId,url:t.url},clock())||!t.active)throw Error("scope_changed");
+   const t=await chromeApi.tabs.get(grant.context.tabId);
+   const permitted=scopeCheck?await scopeCheck(grant,target):scope.permits(grant,await inventory(),target,{tabId:t.id,windowId:t.windowId,url:t.url},clock());
+   if(!permitted||!t.active)throw Error("scope_changed");
    return t;
   };
   const member=grant?.members?.find(m=>m.characterId===target?.characterId);

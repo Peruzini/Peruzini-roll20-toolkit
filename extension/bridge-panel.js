@@ -65,6 +65,8 @@
   batchStatus.addEventListener("click",async()=>{try{show(await chrome.runtime.sendMessage({action:"bridge_journal_status"}))}catch{show({state:"error"})}});
   recover.addEventListener("click",async()=>{if(!confirm("Conferiu o resultado anterior e fechou as fichas? Isto apenas remove o bloqueio local; não repete a operação."))return;try{show(await chrome.runtime.sendMessage({action:"bridge_journal_recover"}))}catch{show({state:"error"})}});
  }
+ const folderToggle=$("bridgeNpcFolderToggle");
+ if(folderToggle){let on=false;const paint=r=>{on=r?.state==="npc_folder_approved";folderToggle.textContent=on?"Revogar acesso persistente a Peruzini NPC":"Autorizar Peruzini NPC e subpastas";};chrome.runtime.sendMessage({action:"bridge_npc_folder_status"}).then(paint).catch(()=>{});folderToggle.addEventListener("click",async()=>{folderToggle.disabled=true;try{const r=await chrome.runtime.sendMessage({action:on?"bridge_npc_folder_revoke":"bridge_npc_folder_approve"});if(["npc_folder_approved","npc_folder_revoked"].includes(r?.state))paint(r);show(r);}catch{show({state:"error"})}finally{folderToggle.disabled=false;}});}
  $("bridgeSite").addEventListener("click",()=>chrome.tabs.create({url:origin+"/"}));
  run(()=>chrome.runtime.sendMessage({action:"bridge_status"}));
 })();
