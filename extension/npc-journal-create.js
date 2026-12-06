@@ -22,32 +22,14 @@ async function controlCreation(a,stage){
   const parents=folders.filter(e=>e.getAttribute("data-globalfolderid")===a.parentFolderId);
   if(rootsById.length!==1||parents.length!==1||!(rootsById[0]===parents[0]||rootsById[0].contains(parents[0])))return fail("parent_unverified");
   const parent=parents[0],dialogs=all(document,".ui-dialog").filter(visible);
-  const menuSelector='[role="menu"],.context-menu-list,.context-menu,.contextmenu,.contextMenu,[data-context-menu]';
-  const menus=()=>all(document,menuSelector).filter(visible).filter((e,i,arr)=>!arr.some(x=>x!==e&&x.contains(e)));
-  const folderLabels=["add subfolder","create subfolder","add folder","create folder","adicionar subpasta","criar subpasta","adicionar pasta","criar pasta"];
-  const characterLabels=["add character","create character","adicionar personagem","criar personagem"];
-  const handoutLabels=["add handout","create handout","adicionar handout","criar handout","adicionar documento","criar documento","adicionar folheto","criar folheto"];
-  const allLabels=[...folderLabels,...characterLabels,...handoutLabels];
-  const actions=()=>all(document,'[role="menuitem"],button,a,li,[data-action]').filter(e=>enabled(e)&&allLabels.includes(text(e))).filter((e,i,arr)=>!arr.some(x=>x!==e&&e.contains(x)));
-  // For an undocumented class, require a newly visible contextual cluster
-  // with at least two distinct creation actions, outside the Journal tree,
-  // positioned near the right-click. Never select a global Add button.
-  const contextual=(node,owned)=>{
-   if(owned.baseline.includes(node)||roots[0].contains(node))return null;
-   for(let p=node.parentElement;p&&p!==document.body;p=p.parentElement){
-    if(!visible(p)||roots[0].contains(p))continue;
-    const r=p.getBoundingClientRect(),style=getComputedStyle(p);
-    if(r.width>600||r.height>600||r.width<=0||r.height<=0)continue;
-    const near=owned.x>=r.left-80&&owned.x<=r.right+80&&owned.y>=r.top-80&&owned.y<=r.bottom+80;
-    if(!near)continue;
-    const known=p.matches(menuSelector),positioned=["absolute","fixed"].includes(style.position);
-    if(!known&&!positioned)continue;
-    const list=actions().filter(x=>p.contains(x)&&!owned.baseline.includes(x));
-    const groups=[folderLabels,characterLabels,handoutLabels].filter(ls=>list.some(x=>ls.includes(text(x)))).length;
-    if(known&&list.length||positioned&&groups>=2)return p;
-   }
-   return null;
-  };
+  // Structure captured on the real Roll20 Journal, 2026-12-06:
+  // div#journalmenu.d20contextmenu > ul > li.
+  const menuSelector="div#journalmenu.d20contextmenu";
+  const menus=()=>all(document,menuSelector).filter(visible);
+  const folderLabels=["add subfolder","adicionar subpasta","criar subpasta"];
+  const characterLabels=["add character","adicionar personagem","criar personagem"];
+  const handoutLabels=["add handout","adicionar handout","adicionar documento","adicionar folheto"];
+  const menuItems=m=>Array.from(m.children).filter(e=>e.tagName==="UL").flatMap(u=>Array.from(u.children).filter(e=>e.tagName==="LI"&&enabled(e)));
   const key="__peruziniNpcCreate11D";
   if(stage==="menu"){
    if(dialogs.length||menus().length||globalThis[key])return fail("ui_busy");
@@ -63,7 +45,7 @@ async function controlCreation(a,stage){
    const h=headers[0];h.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
    const r=h.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2,hit=document.elementFromPoint(x,y);
    if(!hit||(hit!==h&&!h.contains(hit)))return fail("parent_obstructed");
-   globalThis[key]={nonce:a.nonce,parent,chosen:false,edited:false,named:false,sheet:false,x,y,header:h,baseline:actions()};
+   globalThis[key]={nonce:a.nonce,parent,chosen:false,edited:false,named:false,sheet:false,x,y,header:h,baseline:menus()};
    return {state:"menu_pointer",x,y};
   }
   const owned=globalThis[key];if(!owned||owned.nonce!==a.nonce||owned.parent!==parent)return fail("ownership");
@@ -77,17 +59,21 @@ async function controlCreation(a,stage){
    if(owned.chosen||dialogs.length)return fail("ui_busy");
    const labels=a.kind==="folder"?folderLabels:characterLabels;
    let found=false;
-   // A bounded wait for the same menu, not a second Journal scan or click.
    for(let n=0;n<10&&Date.now()<a.deadline;n++){
     if(!parent.isConnected||globalThis[key]!==owned||all(document,".ui-dialog").some(visible))return fail("ui_busy");
-    const candidates=actions().map(node=>({node,menu:contextual(node,owned)})).filter(v=>v.menu);
-    const containers=[...new Set(candidates.map(v=>v.menu))].filter((e,i,arr)=>!arr.some(x=>x!==e&&e.contains(x)));
-    if(containers.length>1)return fail("context_menu_ambiguous");
-    if(containers.length===1){
+    const visibleMenus=menus();
+    if(visibleMenus.length>1)return fail("context_menu_ambiguous");
+    const menu=visibleMenus[0];
+    if(menu&&!owned.baseline.includes(menu)){
      found=true;
-     const nodes=candidates.filter(v=>containers[0].contains(v.node)&&labels.includes(text(v.node))).map(v=>v.node);
-     if(nodes.length>1)return fail("create_control_ambiguous");
-     if(nodes.length===1){
+     // The genuine journal menu can live inside the right sidebar;
+     // its coordinates need not coincide with the folder header.
+     const lists=Array.from(menu.children).filter(e=>e.tagName==="UL");
+     if(lists.length!==1)return fail("context_menu_structure");
+     const items=menuItems(menu),nodes=items.filter(e=>labels.includes(text(e)));
+     const groups=[folderLabels,characterLabels,handoutLabels].map(ls=>items.filter(e=>ls.includes(text(e))).length);
+     if(groups.some(n=>n>1)||nodes.length>1)return fail("create_control_ambiguous");
+     if(groups.every(n=>n===1)&&nodes.length===1){
       owned.chosen=true;
       if(!click(nodes[0]))return fail("create_control_obstructed");
       return {state:"create_dispatched"};

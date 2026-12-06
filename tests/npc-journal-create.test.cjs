@@ -45,3 +45,19 @@ test("11G4A refuses changed pointer, inactive window or missing permission befor
  const a=nativeAdapter({chromeApi}),r=await a.control(ctx,{},"menu");assert.equal(r.state,"blocked");assert.equal(sent,0);assert.equal(detached,why==="permission"?0:1);
  }
 });
+
+test("11G4E captured native Journal menu is selected by exact container and LI label, not guessed classes",async()=>{
+ const {controlCreation}=require("../extension/npc-journal-create.js");
+ const previous={document:global.document,getComputedStyle:global.getComputedStyle,key:global.__peruziniNpcCreate11D};
+ const make=(tag,txt="",attrs={})=>{const e={tagName:tag,textContent:txt,children:[],isConnected:true,disabled:false,visible:true,attrs,classList:{contains:k=>(attrs.class||"").split(" ").includes(k)},getAttribute:k=>attrs[k]??null,getClientRects(){return this.visible?[{}]:[]},getBoundingClientRect:()=>({left:0,right:100,top:0,bottom:40}),closest:()=>null,scrollIntoView(){},contains(n){return n===this||this.children.some(c=>c.contains(n))},click(){this.clicked=(this.clicked||0)+1}};return e};
+ const root=make("OL"),parent=make("LI","",{"data-globalfolderid":"root",class:"dd-folder"}),head=make("DIV","Peruzini NPC",{class:"dd-content"}),list=make("OL","",{class:"dd-list"}),menu=make("DIV","",{id:"journalmenu",class:"d20contextmenu"}),ul=make("UL"),folder=make("LI","Add Subfolder"),character=make("LI","Add Character"),handout=make("LI","Add Handout"),danger=make("LI","Delete Folder and its contents");
+ const link=(p,...children)=>{p.children=children;for(const c of children)c.parentElement=p};link(root,parent);link(parent,head,list);link(menu,ul);link(ul,folder,character,handout,danger);
+ root.querySelectorAll=q=>q==="li.dd-folder[data-globalfolderid]"?[parent]:[];
+ parent.querySelectorAll=()=>[];
+ menu.visible=false;
+ global.document={querySelectorAll:q=>q==="#journalfolderroot"?[root]:q==="div#journalmenu.d20contextmenu"?[menu]:[],elementFromPoint:()=>menu.visible?folder:head};
+ global.getComputedStyle=e=>({visibility:"visible",display:e.visible?"block":"none"});
+ const a={nonce:"fixture",rootId:"root",parentFolderId:"root",kind:"folder",name:"Test",deadline:Date.now()+2000};
+ try{delete global.__peruziniNpcCreate11D;assert.equal((await controlCreation(a,"menu")).state,"menu_pointer");menu.visible=true;assert.equal((await controlCreation(a,"choose")).state,"create_dispatched");assert.equal(folder.clicked,1);assert.equal(character.clicked,undefined);assert.equal(danger.clicked,undefined);assert.equal((await controlCreation(a,"choose")).reason,"ui_busy");}
+ finally{global.document=previous.document;global.getComputedStyle=previous.getComputedStyle;if(previous.key===undefined)delete global.__peruziniNpcCreate11D;else global.__peruziniNpcCreate11D=previous.key;}
+});
