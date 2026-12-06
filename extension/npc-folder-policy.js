@@ -72,7 +72,7 @@ function validPreview(p){
 }
 function validGrant(g){return g?.version===1&&id(g.grantId)&&g.campaignId===CAMPAIGN&&id(g.rootId)&&Number.isSafeInteger(g.approvedAt);}
 function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomUUID(),probe=null,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
- const store=chromeApi.storage.local;
+ const store=chromeApi.storage.local,session=chromeApi.storage.session,PAGE_RECEIPT="peruziniNpcTreeReceipt11G3";
  let epoch=0;
  const get=async()=>{const g=(await store.get(KEY))[KEY];return validGrant(g)?g:null};
  const access=async()=>await enabled()&&await chromeApi.permissions.contains({origins:["https://app.roll20.net/*"],permissions:["debugger"]});
@@ -87,7 +87,7 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
   return {p,context};
  }catch{return null}}
  const same=(a,b)=>!!a&&!!b&&a.grantId===b.grantId&&a.rootId===b.rootId&&a.campaignId===b.campaignId&&a.approvedAt===b.approvedAt;
- const revoke=async()=>{epoch++;await store.remove(KEY);return {state:"npc_folder_revoked"}};
+ const revoke=async()=>{epoch++;await store.remove(KEY);await session.remove(PAGE_RECEIPT);return {state:"npc_folder_revoked"}};
  const approve=async()=>{
   const e=epoch;if(await flight())return {state:"journal_blocked",reason:"recovery_required"};
   const s=await scan();if(!s||e!==epoch)return {state:"journal_blocked",reason:"root_unverified"};
@@ -122,21 +122,27 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  const begin=async(g,requestId,target)=>{if(await flight()||!await verify(g,target))return false;await store.set({[FLIGHT]:{grantId:g.grantId,requestId,target,rootId:g.parentFolderId}});return true};
  const clearFlight=async()=>store.remove(FLIGHT);
  const recoveryScope=async f=>{const s=await scan();return !!s&&s.p.rootId===f?.rootId&&s.p.campaignId===f?.target?.campaignId};
+ const pageDigest=async d=>{const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical(d))))),b=>b.toString(16).padStart(2,"0")).join("")};
  const page=async(query,deadline,expand=true)=>{
   if(!validQuery(query)||await flight())return null;const g=await get();if(!g||clock()>=deadline)return null;
   const s=expand?await expandTree(g,deadline):await scan();if(!s||s.p.rootId!==g.rootId||!same(g,await get())||s.p.collapsed?.length||!Array.isArray(s.p.folders)||clock()>=deadline)return null;
   const entries=[...s.p.folders.map(x=>({kind:"folder",id:x.folderId,name:x.folderName,parentFolderId:x.parentFolderId})),...s.p.members.map(x=>({kind:"character",id:x.characterId,name:x.characterName,parentFolderId:x.folderId}))].sort((a,b)=>a.kind.localeCompare(b.kind)||a.id.localeCompare(b.id));
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(entries)))),b=>b.toString(16).padStart(2,"0")).join("");
   if(query.snapshot&&query.snapshot!==digest||query.offset>entries.length||!same(g,await get())||await flight())return null;
-  const observedAt=clock();return {campaignId:CAMPAIGN,rootId:g.rootId,folderName:FOLDER,snapshot:digest,offset:query.offset,limit:query.limit,total:entries.length,entries:entries.slice(query.offset,query.offset+query.limit),observedAt,expiresAt:observedAt+120000};
+  const observedAt=clock(),data={campaignId:CAMPAIGN,rootId:g.rootId,folderName:FOLDER,snapshot:digest,offset:query.offset,limit:query.limit,total:entries.length,entries:entries.slice(query.offset,query.offset+query.limit),observedAt,expiresAt:observedAt+120000};
+  await session.set({[PAGE_RECEIPT]:{grant:g,digest:await pageDigest(data),expiresAt:data.expiresAt}});
+  if(!same(g,await get())||await flight()||!await access())return null;
+  return data;
  };
- // Chrome storage may reorder object keys on serialization. Compare exact
- // field values, not insertion order. Retain snapshot, freshness, root,
- // scope, grant and live-tree checks; no expansion during submission.
+ // A page is a point-in-time snapshot, not a second Journal traversal.
+ // Outbox retries use its locally stored receipt; revocation and expiry
+ // still prevent disclosure. Freshness and scope are checked on new reads.
  const verifyPage=async d=>{
-  if(!d||d.campaignId!==CAMPAIGN||d.folderName!==FOLDER||!Number.isSafeInteger(d.expiresAt)||!Number.isSafeInteger(d.observedAt)||d.expiresAt!==d.observedAt+120000||d.expiresAt<=clock()||d.observedAt>clock()||!Array.isArray(d.entries))return false;
-  const fresh=await page({offset:d.offset,limit:d.limit,snapshot:d.snapshot},d.expiresAt,false);
-  return !!fresh&&fresh.rootId===d.rootId&&fresh.snapshot===d.snapshot&&fresh.total===d.total&&fresh.entries.length===d.entries.length&&fresh.entries.every((e,i)=>{const x=d.entries[i];return !!x&&Object.keys(x).length===4&&["kind","id","name","parentFolderId"].every(k=>Object.hasOwn(x,k)&&x[k]===e[k]);});
+  if(!d||!Number.isSafeInteger(d.expiresAt)||d.expiresAt<=clock())return false;
+  const receipt=(await session.get(PAGE_RECEIPT))[PAGE_RECEIPT];
+  if(!receipt||receipt.expiresAt!==d.expiresAt||!same(receipt.grant,await get())||await flight()||!await access())return false;
+  const digest=await pageDigest(d);
+  return digest===receipt.digest&&same(receipt.grant,await get())&&clock()<receipt.expiresAt&&await access();
  };
  const prepareCreation=async(q,deadline)=>{
   if(await flight()||clock()>=deadline)return null;const g=await get();if(!g)return null;
