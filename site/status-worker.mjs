@@ -1,4 +1,4 @@
-import { createCommandChannel } from './command-channel.mjs';
+import { createCommandChannel, validTreeQuery } from './command-channel.mjs';
 import { scalarSections, repeatingGroups, validSelection } from './read-selection.mjs';
 import { anchors, validBatch } from './batch-contract.mjs';
 import { createCommandRoutes } from './command-routes.mjs';
@@ -41,6 +41,7 @@ const commandTools = [
   },
 ];
 const journalTool={name:"consultar_inventario_autorizado",description:"Consulta somente nomes e IDs dos NPCs do lote local ativo em Porto Alvor. Sem argumentos, enfileira leitura; com requestId, recupera o resultado (waitMs opcional até 8000). Não abre fichas nem amplia autorização. Dados refletem o lote no instante da coleta.",inputSchema:{type:"object",properties:{requestId:{type:"string",format:"uuid"},waitMs:{type:"integer",minimum:0,maximum:8000}},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false}};
+const treeTool={name:"consultar_arvore_npc",description:"Consulta pastas e fichas candidatas na árvore Peruzini NPC autorizada localmente. Expande somente subpastas dessa raiz; não abre fichas. Sem requestId enfileira página (offset padrão 0, limit padrão 100); use snapshot da página anterior para consistência. Com requestId coleta resultado. Modo NPC é confirmado antes de qualquer edição.",inputSchema:{type:"object",properties:{offset:{type:"integer",minimum:0,maximum:2000},limit:{type:"integer",minimum:1,maximum:100},snapshot:{type:"string",pattern:"^[a-f0-9]{64}$"},requestId:{type:"string",format:"uuid"},waitMs:{type:"integer",minimum:0,maximum:8000}},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false}};
 const writeTools = [
   {
     name: 'editar_campos_ficha',
@@ -126,10 +127,22 @@ async function handleMcp(request, env) {
     case 'server/discover':
       return result({ supportedVersions: [protocolVersion], capabilities: { tools: {} } });
     case 'tools/list':
-      return result({ tools: [tool, ...commandTools, ...writeTools, acknowledgeTool, batchTool,journalTool] });
+      return result({ tools: [tool, ...commandTools, ...writeTools, acknowledgeTool, batchTool,journalTool,treeTool] });
     case 'tools/call': {
       const name = message.params?.name;
-      if ([...commandTools,...writeTools,acknowledgeTool,batchTool,journalTool].some(t=>t.name===name)) {
+      if ([...commandTools,...writeTools,acknowledgeTool,batchTool,journalTool,treeTool].some(t=>t.name===name)) {
+        if(name===treeTool.name){
+          const a=message.params.arguments??{};
+          const collecting=Object.hasOwn(a,"requestId"),q={offset:a.offset??0,limit:a.limit??100,snapshot:a.snapshot??null};
+          if(!a||typeof a!=="object"||Array.isArray(a)||Object.keys(a).some(k=>!(collecting?["requestId","waitMs"]:["offset","limit","snapshot"]).includes(k))||(collecting?(typeof a.requestId!=="string"||!Number.isSafeInteger(a.waitMs??0)||(a.waitMs??0)<0||(a.waitMs??0)>8000):!validTreeQuery(q)))return error(-32602,"Argumentos inválidos");
+          const owner=ownerForRequest(request,env);if(!owner)return result({isError:true,content:[{type:"text",text:"Acesso reservado ao proprietário autenticado."}]});
+          try{
+           const channel=createCommandChannel({store:createD1Store(env.DB)});let response;
+           if(!collecting)response=await channel.enqueue(owner,{campaignId:"21274538",characterId:"npc-folder-tree"},null,null,null,null,null,false,q);
+           else{const deadline=Date.now()+(a.waitMs??0);response=await channel.collect(owner,a.requestId,"read_npc_folder_tree");while(["queued","claimed"].includes(response.status)&&Date.now()<deadline&&!request.signal.aborted){await new Promise(r=>setTimeout(r,Math.min(500,Math.max(0,deadline-Date.now()))));response=await channel.collect(owner,a.requestId,"read_npc_folder_tree");}}
+           return result({content:[{type:"text",text:JSON.stringify(response)}],structuredContent:response});
+          }catch(e){const reason=["device_offline","command_busy","queue_capacity","invalid_target","invalid_request_id"].includes(e.code)?e.code:"service_unavailable";return result({isError:true,content:[{type:"text",text:reason}],structuredContent:{status:"error",reason}});}
+        }
         const args=message.params.arguments, keys=name==='consultar_inventario_autorizado'&&!Object.hasOwn(args??{},'requestId')?[]:name==='criar_registros_em_lote'?(Object.hasOwn(args??{},'operationId')?['campaignId','characterId','rows','operationId']:['campaignId','characterId','rows']):name==='confirmar_consumo_resultado'?['requestId','receipt']:name==='solicitar_leitura_ficha'?(Object.hasOwn(args??{},'selection')?['campaignId','characterId','selection']:['campaignId','characterId']):name==='editar_campos_ficha'?['campaignId','characterId','edits']:name==='gerenciar_linhas_ficha'?['campaignId','characterId','rowAction']:Object.hasOwn(args??{},'waitMs')?['requestId','waitMs']:['requestId'];
         if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==keys.length||keys.some(k=>k==='waitMs'?(!Number.isSafeInteger(args[k])||args[k]<0||args[k]>8000):k==='rows'?!validBatch(args[k]):k==='selection'?!validSelection(args[k]):k==='edits'?!Array.isArray(args[k]):k==='rowAction'?(!args[k]||typeof args[k]!=='object'||Array.isArray(args[k])):typeof args[k]!=='string'))return error(-32602,'Argumentos inválidos');
         const owner=ownerForRequest(request,env);

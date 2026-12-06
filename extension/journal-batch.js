@@ -81,11 +81,16 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
   if(!t.active||!scope.validPreview(p)||!Array.isArray(g.members)||!g.members.length||g.members.length>12||!g.members.every(m=>scope.permits(g,p,{campaignId:g.campaignId,characterId:m.characterId},ctx,clock()))||!await current(g)||await flight())return null;
   return {campaignId:g.campaignId,folderName:p.folderName,missionFolderName:p.missionFolderName,members:g.members.map(m=>({characterId:m.characterId,characterName:m.characterName})),observedAt:clock(),expiresAt:g.expiresAt};
  };
- const verifyInventoryResult=async result=>{try{const data=await authorizedInventory(),d=result?.data;return !!data&&!!d&&data.campaignId===d.campaignId&&data.folderName===d.folderName&&data.missionFolderName===d.missionFolderName&&data.expiresAt===d.expiresAt&&JSON.stringify(data.members)===JSON.stringify(d.members)&&Number.isSafeInteger(d.observedAt)&&d.observedAt<=clock()&&d.expiresAt>clock()}catch{return false}};
+ const verifyInventoryResult=async result=>{try{if(result?.target?.characterId==="npc-folder-tree")return !await get(KEY)&&!await flight()&&!!folderPolicy&&await folderPolicy.verifyPage(result.data);const data=await authorizedInventory(),d=result?.data;return !!data&&!!d&&data.campaignId===d.campaignId&&data.folderName===d.folderName&&data.missionFolderName===d.missionFolderName&&data.expiresAt===d.expiresAt&&JSON.stringify(data.members)===JSON.stringify(d.members)&&Number.isSafeInteger(d.observedAt)&&d.observedAt<=clock()&&d.expiresAt>clock()}catch{return false}};
  const execute=async c=>{
   if(busy)return block(c,"journal_busy");busy=true;
   let managed=false,persistent=false;
   try{
+   if(c?.type==="read_npc_folder_tree"){
+    if(c.version!=="r20-bridge-1"||!Number.isSafeInteger(c.expiresAt)||c.expiresAt<=clock()||c.target?.campaignId!==scope.CAMPAIGN||c.target?.characterId!=="npc-folder-tree"||await get(KEY)||await flight())return block(c,"npc_tree_not_authorized");
+    const data=await folderPolicy?.page(c.treeQuery,c.expiresAt);if(!data)return block(c,"npc_tree_unavailable");
+    return {version:c.version,requestId:c.requestId,target:c.target,status:"ok",data,error:null};
+   }
    if(router.selectRoute(c)==="npc_inventory"){
     if(c.version!=="r20-bridge-1"||!Number.isSafeInteger(c.expiresAt)||c.expiresAt<=clock()||c.target?.campaignId!==scope.CAMPAIGN||c.target?.characterId!=="journal-authorized")return block(c,"journal_inventory_command_invalid");
     const data=await authorizedInventory();if(!data||clock()>=c.expiresAt)return block(c,"journal_inventory_not_authorized");
@@ -93,7 +98,7 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
    }
    const previous=await flight();
    let g=await get(KEY);
-   if(!previous&&!g&&folderPolicy)g=await folderPolicy.resolve(c.target,c.expiresAt);
+   if(!previous&&!g&&folderPolicy)g=await folderPolicy.resolve(c.target,c.expiresAt,true);
    const route=router.selectRoute(c,{grant:g,recovery:previous});
    if(route==="recovery")return block(c,"journal_recovery_required");
    if(route==="manual_sheet")return await manualExecute(c);

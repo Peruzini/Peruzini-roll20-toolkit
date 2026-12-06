@@ -1,7 +1,7 @@
 (function(root){"use strict";
 const CAMPAIGN="21274538",FOLDER="Peruzini NPC",KEY="peruziniNpcFolderGrant11B",FLIGHT="peruziniNpcFolderFlight11B";
 const id=v=>typeof v==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(v);
-function inspectRoot(){
+function inspectRoot(action=null){
  const fail=reason=>({state:"folder_blocked",reason});
  try{
   if(String(globalThis.campaign_id??"")!=="21274538")return fail("campaign_mismatch");
@@ -14,15 +14,25 @@ function inspectRoot(){
   if(matches.length!==1)return fail("root_not_unique");
   const root=matches[0],rootId=root.getAttribute("data-globalfolderid");
   if(!valid(rootId)||!visible(root)||folders.filter(f=>f.getAttribute("data-globalfolderid")===rootId).length!==1)return fail("root_unverified");
-  const members=[],seen=new Set(),visited=new Set();
-  function walk(folder,depth){
+  const members=[],folderEntries=[],collapsed=[],seen=new Set(),visited=new Set();let expandTarget=null;
+  function walk(folder,depth,parentFolderId=null){
    if(depth>20)throw Error("folder_depth");
    const folderId=folder.getAttribute("data-globalfolderid");
    if(!valid(folderId)||visited.has(folderId)||folders.filter(f=>f.getAttribute("data-globalfolderid")===folderId).length!==1)throw Error("folder_identity");
    visited.add(folderId);
+   const headers=Array.from(folder.children).filter(e=>e.classList.contains("dd-content"));
+   const folderName=headers.length===1?headers[0].textContent.trim():"";
+   if(!folderName||folderName.length>160||/[\u0000-\u001f]/.test(folderName))throw Error("folder_name");
+   folderEntries.push({folderId,folderName,parentFolderId});
    const lists=Array.from(folder.children).filter(e=>e.tagName==="OL"&&e.classList.contains("dd-list"));
    if(lists.length>1)throw Error("folder_schema");
-   if(!lists.length||!visible(lists[0]))return;
+   const controls=all(folder,'button[data-action="expand"]').filter(e=>e.closest("[data-globalfolderid]")===folder&&visible(e)&&!e.disabled&&e.getAttribute("aria-disabled")!=="true");
+   if((lists.length&&!visible(lists[0]))||folder.classList.contains("dd-collapsed")||controls.length){
+    collapsed.push(folderId);
+    if(action?.expandId===folderId)expandTarget=controls.length===1?controls[0]:null;
+    return;
+   }
+   if(!lists.length)return;
    const list=lists[0],rows=all(list,"[data-itemid]").filter(e=>e.closest("[data-globalfolderid]")===folder&&e.classList.contains("character")&&!e.classList.contains("handout"));
    const owner=e=>{let p=e;while(p&&p.parentElement!==list)p=p.parentElement;return p};
    if(rows.some(e=>!owner(e))||new Set(rows.map(owner)).size!==rows.length)throw Error("member_ambiguous");
@@ -34,9 +44,18 @@ function inspectRoot(){
     if(!characterName||characterName.length>160||/[\u0000-\u001f]/.test(characterName))throw Error("member_name");
     members.push({characterId,characterName,folderId});if(members.length>1000)throw Error("member_limit");
    }
-   for(const child of folders.filter(f=>f.parentElement===list&&visible(f)))walk(child,depth+1);
+   for(const child of folders.filter(f=>f.parentElement===list&&visible(f)))walk(child,depth+1,folderId);
   }
-  walk(root,0);return {state:"folder_preview",campaignId:"21274538",rootId,members};
+  walk(root,0,null);
+  if(action){
+   if(action.rootId!==rootId||!valid(action.expandId)||!collapsed.includes(action.expandId)||!expandTarget)return fail("expand_control_unverified");
+   if(all(document,".ui-dialog").some(visible))return fail("dialog_open");
+   expandTarget.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+   const r=expandTarget.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2,hit=document.elementFromPoint(x,y);
+   if(!visible(expandTarget)||!hit||(hit!==expandTarget&&!expandTarget.contains(hit)))return fail("expand_obstructed");
+   expandTarget.click();return {state:"folder_expanded",rootId,folderId:action.expandId};
+  }
+  return {state:"folder_preview",campaignId:"21274538",rootId,members,folders:folderEntries,collapsed};
  }catch{return fail("root_scan_failed")}
 }
 function validPreview(p){
@@ -48,14 +67,14 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  let epoch=0;
  const get=async()=>{const g=(await store.get(KEY))[KEY];return validGrant(g)?g:null};
  const access=async()=>await enabled()&&await chromeApi.permissions.contains({origins:["https://app.roll20.net/*"],permissions:["debugger"]});
- async function scan(){try{
+ async function scan(action=null){try{
   if(!await access())return null;
   const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>{try{const u=new URL(t.url);return u.origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(u.pathname)}catch{return false}});
   if(tabs.length!==1||!tabs[0].active)return null;
   const t=tabs[0],context={tabId:t.id,windowId:t.windowId,url:t.url};
-  const r=probe?await probe(t):await chromeApi.scripting.executeScript({target:{tabId:t.id,frameIds:[0]},world:"MAIN",func:inspectRoot});
+  const r=probe?await probe(t,action):await chromeApi.scripting.executeScript({target:{tabId:t.id,frameIds:[0]},world:"MAIN",func:inspectRoot,args:[action]});
   const p=r.length===1&&r[0].frameId===0?r[0].result:null,live=await chromeApi.tabs.get(t.id);
-  if(!validPreview(p)||!live.active||live.id!==t.id||live.windowId!==t.windowId||live.url!==t.url||!await access())return null;
+  if(!(action?p?.state==="folder_expanded"&&p.rootId===action.rootId&&p.folderId===action.expandId:validPreview(p))||!live.active||live.id!==t.id||live.windowId!==t.windowId||live.url!==t.url||!await access())return null;
   return {p,context};
  }catch{return null}}
  const same=(a,b)=>!!a&&!!b&&a.grantId===b.grantId&&a.rootId===b.rootId&&a.campaignId===b.campaignId&&a.approvedAt===b.approvedAt;
@@ -68,9 +87,21 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
   await store.set({[KEY]:g});if(e!==epoch){await store.remove(KEY);return {state:"journal_blocked",reason:"cancelled"}}
   return {state:"npc_folder_approved",folderName:FOLDER,campaignId:CAMPAIGN,rootId:g.rootId,count:s.p.members.length};
  };
- async function resolve(target,deadline){
+ async function expandTree(g,deadline,targetId=null){
+  let s=await scan();const attempted=new Set();
+  for(let n=0;n<100&&s&&clock()<deadline;n++){
+   if(s.p.rootId!==g.rootId||!same(g,await get()))return null;
+   if(targetId&&s.p.members.some(m=>m.characterId===targetId))return s;
+   const collapsed=s.p.collapsed??[];if(!collapsed.length)return s;
+   const expandId=collapsed.find(x=>!attempted.has(x));if(!expandId)return null;
+   attempted.add(expandId);if(!await scan({rootId:g.rootId,expandId}))return null;
+   s=await scan();
+  }
+  return null;
+ }
+ async function resolve(target,deadline,expand=false){
   const g=await get();if(!g||target?.campaignId!==g.campaignId||!id(target.characterId)||!Number.isSafeInteger(deadline)||deadline<=clock())return null;
-  const s=await scan();if(!s||s.p.rootId!==g.rootId||!same(g,await get()))return null;
+  const s=expand?await expandTree(g,deadline,target.characterId):await scan();if(!s||s.p.rootId!==g.rootId||!same(g,await get()))return null;
   const m=s.p.members.find(x=>x.characterId===target.characterId);if(!m)return null;
   return {persistent:true,folderGrant:g,grantId:g.grantId,campaignId:g.campaignId,parentFolderId:g.rootId,folderId:m.folderId,context:s.context,members:[{characterId:m.characterId,characterName:m.characterName}],expiresAt:deadline};
  }
@@ -80,8 +111,18 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  const begin=async(g,requestId,target)=>{if(await flight()||!await verify(g,target))return false;await store.set({[FLIGHT]:{grantId:g.grantId,requestId,target,rootId:g.parentFolderId}});return true};
  const clearFlight=async()=>store.remove(FLIGHT);
  const recoveryScope=async f=>{const s=await scan();return !!s&&s.p.rootId===f?.rootId&&s.p.campaignId===f?.target?.campaignId};
+ const page=async(query,deadline,expand=true)=>{
+  if(!validQuery(query)||await flight())return null;const g=await get();if(!g||clock()>=deadline)return null;
+  const s=expand?await expandTree(g,deadline):await scan();if(!s||s.p.rootId!==g.rootId||!same(g,await get())||s.p.collapsed?.length||!Array.isArray(s.p.folders)||clock()>=deadline)return null;
+  const entries=[...s.p.folders.map(x=>({kind:"folder",id:x.folderId,name:x.folderName,parentFolderId:x.parentFolderId})),...s.p.members.map(x=>({kind:"character",id:x.characterId,name:x.characterName,parentFolderId:x.folderId}))].sort((a,b)=>a.kind.localeCompare(b.kind)||a.id.localeCompare(b.id));
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(entries)))),b=>b.toString(16).padStart(2,"0")).join("");
+  if(query.snapshot&&query.snapshot!==digest||query.offset>entries.length||!same(g,await get())||await flight())return null;
+  const observedAt=clock();return {campaignId:CAMPAIGN,rootId:g.rootId,folderName:FOLDER,snapshot:digest,offset:query.offset,limit:query.limit,total:entries.length,entries:entries.slice(query.offset,query.offset+query.limit),observedAt,expiresAt:observedAt+120000};
+ };
+ const verifyPage=async d=>{if(!d||d.expiresAt<=clock()||d.observedAt>clock())return false;const fresh=await page({offset:d.offset,limit:d.limit,snapshot:d.snapshot},d.expiresAt,false);return !!fresh&&fresh.rootId===d.rootId&&fresh.total===d.total&&JSON.stringify(fresh.entries)===JSON.stringify(d.entries)};
  const status=async()=>{const g=await get();return {state:g?"npc_folder_approved":"npc_folder_idle",folderName:FOLDER,...(g?{campaignId:g.campaignId,rootId:g.rootId,approvedAt:g.approvedAt}:{})}};
- return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status};
+ return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage};
 }
-const api={inspectRoot,validPreview,validGrant,createPolicy,KEY,FLIGHT};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcFolderPolicy=api;
+function validQuery(q){return !!q&&Object.keys(q).length===3&&Number.isSafeInteger(q.offset)&&q.offset>=0&&q.offset<=2000&&Number.isSafeInteger(q.limit)&&q.limit>=1&&q.limit<=100&&(q.snapshot===null||typeof q.snapshot==="string"&&/^[a-f0-9]{64}$/.test(q.snapshot));}
+const api={inspectRoot,validPreview,validGrant,validQuery,createPolicy,KEY,FLIGHT};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcFolderPolicy=api;
 })(globalThis);

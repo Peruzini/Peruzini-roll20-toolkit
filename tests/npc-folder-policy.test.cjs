@@ -4,7 +4,7 @@ const {createController}=require("../extension/journal-batch.js");
 const campaignId="21274538",npc={campaignId,characterId:"npc-a"},pc={campaignId,characterId:"pc-a"};
 const member={characterId:npc.characterId,characterName:"NPC A",folderId:"mission-a"};
 function fixture(){
- let time=1000,enabled=true,permission=true,preview={state:"folder_preview",campaignId,rootId:"root-a",members:[member]},tab={id:1,windowId:2,url:"https://app.roll20.net/editor/",active:true},counter=0;
+ let time=1000,enabled=true,permission=true,preview={state:"folder_preview",campaignId,rootId:"root-a",members:[member],folders:[{folderId:"root-a",folderName:"Peruzini NPC",parentFolderId:null},{folderId:"mission-a",folderName:"Missão A",parentFolderId:"root-a"}],collapsed:[]},tab={id:1,windowId:2,url:"https://app.roll20.net/editor/",active:true},counter=0;
  const local={},session={},storage=db=>({get:async k=>({[k]:db[k]}),set:async o=>Object.assign(db,o),remove:async k=>delete db[k]});
  const chromeApi={storage:{local:storage(local),session:storage(session)},permissions:{contains:async()=>permission},tabs:{query:async()=>[tab],get:async()=>tab},scripting:{executeScript:async()=>[{frameId:0,result:true}]}};
  const make=()=>createPolicy({chromeApi,enabled:async()=>enabled,clock:()=>time,nonce:()=>"grant-"+(++counter),probe:async()=>[{frameId:0,result:preview}]});

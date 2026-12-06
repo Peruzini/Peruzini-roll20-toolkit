@@ -19,7 +19,7 @@ function createPump({chromeApi,client,execute,enabled,credentialCurrent,validate
     box={...box,result:errorResult(box.result,"read_disabled_before_submission")};
     await store.set({[KEY]:box});
    }
-   if(box.type==="read_authorized_journal"&&box.result.status==="ok"&&!await validateInventoryResult(box.result)){
+   if(["read_authorized_journal","read_npc_folder_tree"].includes(box.type)&&box.result.status==="ok"&&!await validateInventoryResult(box.result)){
     box={...box,result:errorResult(box.result,"journal_inventory_revoked_before_submission")};await store.set({[KEY]:box});
    }
    try{
