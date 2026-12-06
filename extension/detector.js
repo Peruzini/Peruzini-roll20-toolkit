@@ -18,6 +18,22 @@
       return {status:"classic-candidate", reason:"Estrutura compatível; versão ainda não homologada."};
     return {status:"unknown", reason:"Evidência estrutural insuficiente.", missing};
   }
+  // A bounded, structural-only diagnostic for an explicitly selected NPC row.
+  // No HTML, text, form values, handlers, IDs, URLs or arbitrary attributes.
+  function inspectRowPresentation(row, visible) {
+    const safeClass=c=>/^(?:sheet-)?[a-z][a-z0-9_-]{0,47}$/i.test(c)&&!/(?:secret|token|passw|credential|session|cookie|authorization)/i.test(c);
+    const allowedTags=new Set(["DIV","SPAN","LABEL","BUTTON","INPUT","SELECT","TEXTAREA","I","B","A","SVG","USE","P","SECTION","FIELDSET"]);
+    const roleSet=new Set(["button","checkbox","switch","presentation","img"]);
+    const elements=Array.from(row.querySelectorAll("*")).filter(e=>e.closest("[data-reprowid],[data-rep-row-id]")===row);
+    const indices=new Map([[row,-1],...elements.slice(0,180).map((e,i)=>[e,i])]);
+    const shape=(e,i)=>{
+      const tag=String(e.tagName).toUpperCase(),type=e.type||"",role=e.getAttribute("role")||"";
+      const classes=Array.from(e.classList??[]).filter(safeClass).slice(0,8);
+      const markers=["title","aria-label","aria-expanded","tabindex","for","onclick"].filter(k=>e.hasAttribute(k));
+      return {i,parent:indices.get(e.parentElement)??-2,tag:allowedTags.has(tag)?tag:"OTHER",classes,visible:visible(e),...(roleSet.has(role)?{role}:{}),...(["checkbox","radio","button","submit","hidden","text","select-one","textarea"].includes(type)?{type}:{}),...(type==="checkbox"||type==="radio"?{checked:!!e.checked}:{}),...(markers.length?{markers}:{}),...(e.getAttribute("aria-expanded")==="true"?{expanded:true}:e.getAttribute("aria-expanded")==="false"?{expanded:false}:{})};
+    };
+    return {count:elements.length,truncated:elements.length>180,nodes:elements.slice(0,180).map(shape)};
+  }
   function inspectDocument(doc, expected = null, scope = null) {
     const visible = el => !!(el && el.getClientRects().length && doc.defaultView.getComputedStyle(el).visibility !== "hidden");
     const unique = values => [...new Set(values.map(v => String(v || "").trim()).filter(Boolean))];
@@ -95,7 +111,7 @@
           c.npcNativeRows=Array.from(root.querySelectorAll(".repcontainer[data-groupname]")).filter(g=>ownerOf(g)===root&&npcGroups.has((g.getAttribute("data-groupname")||"").replace(/^repeating_/,""))).filter(g=>!scope?.section||scope.section===(g.getAttribute("data-groupname")||"").replace(/^repeating_/,"")).slice(0,24).map(g=>{
             const section=g.getAttribute("data-groupname").replace(/^repeating_/,"");
             const rows=Array.from(g.querySelectorAll("[data-reprowid],[data-rep-row-id]")).filter(r=>r.closest(".repcontainer")===g).map(r=>({r,rowId:r.getAttribute("data-reprowid")||r.getAttribute("data-rep-row-id")})).filter(x=>/^[-A-Za-z0-9_]{1,128}$/.test(x.rowId||""));
-            return {section,visible:visible(g),count:rows.length,truncated:rows.length>30,rows:rows.filter(x=>!scope?.rowId||x.rowId===scope.rowId).slice(0,30).map(({r,rowId})=>({rowId,visible:visible(r),presentation:Array.from(r.querySelectorAll('input[type="checkbox"]')).filter(e=>e.closest("[data-reprowid],[data-rep-row-id]")===r).slice(0,16).map(e=>{
+            return {section,visible:visible(g),count:rows.length,truncated:rows.length>30,rows:rows.filter(x=>!scope?.rowId||x.rowId===scope.rowId).slice(0,30).map(({r,rowId})=>({rowId,visible:visible(r),...(scope?.rowId===rowId&&scope?.section===section?{structure:inspectRowPresentation(r,visible)}:{}),presentation:Array.from(r.querySelectorAll('input[type="checkbox"]')).filter(e=>e.closest("[data-reprowid],[data-rep-row-id]")===r).slice(0,16).map(e=>{
               const prefix="attr_repeating_"+section+"_"+rowId+"_";
               const n=e.name.startsWith(prefix)?e.name.slice(prefix.length):e.name.startsWith("attr_")?e.name.slice(5):"";
               const safeClass=c=>/^(?:sheet-)?(?:npc[_-][a-z_-]{1,40}|[a-z_-]{0,32}options[_-]flag|options|details|wrapper|display|gear|attack[_-]flag)$/i.test(c);
@@ -136,7 +152,7 @@
     }
     return {candidateCount:candidates.length,candidates,frameName,frameBindings,campaignIds,campaignName,classicCampaignMarker:classicMarker,dualMarker,modernMarker,diagnostics:{structuralGroups,campaignIdCount:campaignIds.length,frameBindingCount:frameBindings.length,frameNamePresent:!!frameName,sheetRoots,frameEvidence,idQueryKeys,documentAttributeNames:[...new Set([doc.body,doc.documentElement].flatMap(metadataNames))]}};
   }
-  const api = {classify, inspectDocument,sheetMode};
+  const api = {classify, inspectDocument,sheetMode,inspectRowPresentation};
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.PeruziniDetector = api;
 })(globalThis);
