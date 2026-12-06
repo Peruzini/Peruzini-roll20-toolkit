@@ -1,6 +1,6 @@
 "use strict";
 // Loaded by the packaged service worker; never by a Roll20 content script.
-importScripts("bridge-config.js","bridge-client.js","bridge-agent.js","bridge-pump.js","identity.js","exporter.js","panel-reader.js","read-selection.js","bridge-read.js","general-write.js","batch-contract.js","batch-write.js","operation-router.js","npc-folder-policy.js","journal-scope.js","journal-navigator.js","journal-batch.js");
+importScripts("bridge-config.js","bridge-client.js","bridge-agent.js","bridge-pump.js","identity.js","exporter.js","panel-reader.js","read-selection.js","bridge-read.js","general-write.js","batch-contract.js","batch-write.js","operation-router.js","npc-folder-policy.js","npc-journal-create.js","journal-scope.js","journal-navigator.js","journal-batch.js");
 const BRIDGE_ORIGIN=globalThis.PeruziniBridgeOrigin;
 const bridgeClient=PeruziniBridgeClient.createClient({origin:BRIDGE_ORIGIN,credentials:"include"});
 const READ_KEY="peruziniRemoteReadEnabled";
@@ -11,7 +11,8 @@ const writeCommand=PeruziniGeneralWrite.createWriter({chromeApi:chrome,reader:Pe
 const batchCommand=PeruziniBatchWrite.createBatchWriter({writer:writeCommand,readCommand});
 const manualExecute=PeruziniOperationRouter.createSheetExecutor({readCommand,writeCommand,batchCommand});
 const folderPolicy=PeruziniNpcFolderPolicy.createPolicy({chromeApi:chrome,enabled});
-journalController=PeruziniJournalBatch.createController({chromeApi:chrome,enabled,writer:writeCommand,manualExecute,folderPolicy,navigatorFactory:(grantCurrent,scopeCheck)=>PeruziniJournalNavigator.createNavigator({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity,enabled,grantCurrent,scopeCheck})});
+const createEntry=PeruziniNpcJournalCreate.createCreator({policy:folderPolicy,adapter:PeruziniNpcJournalCreate.nativeAdapter({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity})});
+journalController=PeruziniJournalBatch.createController({chromeApi:chrome,enabled,writer:writeCommand,manualExecute,folderPolicy,createEntry,navigatorFactory:(grantCurrent,scopeCheck)=>PeruziniJournalNavigator.createNavigator({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity,enabled,grantCurrent,scopeCheck})});
 const pump=PeruziniBridgePump.createPump({
  chromeApi:chrome,client:bridgeClient,enabled,
  credentialCurrent:async p=>{

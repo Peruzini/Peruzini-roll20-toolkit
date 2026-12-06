@@ -131,8 +131,15 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
   const observedAt=clock();return {campaignId:CAMPAIGN,rootId:g.rootId,folderName:FOLDER,snapshot:digest,offset:query.offset,limit:query.limit,total:entries.length,entries:entries.slice(query.offset,query.offset+query.limit),observedAt,expiresAt:observedAt+120000};
  };
  const verifyPage=async d=>{if(!d||d.expiresAt<=clock()||d.observedAt>clock())return false;const fresh=await page({offset:d.offset,limit:d.limit,snapshot:d.snapshot},d.expiresAt,false);return !!fresh&&fresh.rootId===d.rootId&&fresh.total===d.total&&JSON.stringify(fresh.entries)===JSON.stringify(d.entries)};
+ const prepareCreation=async(q,deadline)=>{
+  if(await flight()||clock()>=deadline)return null;const g=await get();if(!g)return null;
+  const s=await expandTree(g,deadline);if(!s||s.p.collapsed.length||!s.p.folders.some(f=>f.folderId===q.parentFolderId)||!same(g,await get()))return null;
+  return {grant:g,rootId:g.rootId,parentFolderId:q.parentFolderId,context:s.context,deadline,preview:s.p};
+ };
+ const creationSnapshot=async a=>{if(clock()>=a.deadline||!same(a.grant,await get()))return null;const s=await scan();return s&&s.p.rootId===a.rootId&&JSON.stringify(s.context)===JSON.stringify(a.context)&&s.p.folders.some(f=>f.folderId===a.parentFolderId)&&same(a.grant,await get())?s.p:null};
+ const beginCreation=async(a,requestId,target)=>{if(await flight()||!await creationSnapshot(a))return false;await store.set({[FLIGHT]:{grantId:a.grant.grantId,requestId,target,rootId:a.rootId,kind:"journal_creation"}});return true};
  const status=async()=>{const g=await get();return {state:g?"npc_folder_approved":"npc_folder_idle",folderName:FOLDER,...(g?{campaignId:g.campaignId,rootId:g.rootId,approvedAt:g.approvedAt}:{})}};
- return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage};
+ return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation};
 }
 function validQuery(q){return !!q&&Object.keys(q).length===3&&Number.isSafeInteger(q.offset)&&q.offset>=0&&q.offset<=2000&&Number.isSafeInteger(q.limit)&&q.limit>=1&&q.limit<=100&&(q.snapshot===null||typeof q.snapshot==="string"&&/^[a-f0-9]{64}$/.test(q.snapshot));}
 const api={inspectRoot,validPreview,validGrant,validQuery,createPolicy,KEY,FLIGHT};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcFolderPolicy=api;
