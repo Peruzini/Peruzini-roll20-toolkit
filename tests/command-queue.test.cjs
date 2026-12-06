@@ -155,3 +155,15 @@ test("11D journal creation uses dedicated target, idempotent operation ID and ex
  for(const bad of [{...data,npcModeConfirmed:false},{...data,parentFolderId:"other"},{...data,entryId:"mission"},{...data,persistenceConfirmed:true}])await assert.rejects(()=>c.submit("owner",deviceId,token,{...result,data:bad}),e=>e.code==="invalid_result");
  await c.submit("owner",deviceId,token,result);assert.equal((await c.collect("owner",q.requestId)).status,"not_available");assert.deepEqual((await c.collect("owner",q.requestId,"write")).result.data,data);
 });
+
+test("11E composite command is durable, target-bound and deduplicated; result is strictly validated",async()=>{
+ const {channel:c}=await setup(),t={campaignId:"21274538",characterId:"npc-a"},p={fields:{npc_ac:"15"},rows:[{section:"npctrait",fields:{name:"Vigia",description:"Atento"}}]},op="12345678-abcd-1234-abcd-123456789abc";
+ await assert.rejects(()=>c.enqueue("owner",target,null,null,null,null,op,false,null,null,p),e=>e.code==="invalid_target");
+ await assert.rejects(()=>c.enqueue("owner",t,null,null,null,null,null,false,null,null,p),e=>e.code==="invalid_target");
+ const q=await c.enqueue("owner",t,null,null,null,null,op,false,null,null,p);assert.equal(q.requestId,op);assert.equal((await c.enqueue("owner",t,null,null,null,null,op,false,null,null,p)).duplicate,true);
+ await assert.rejects(()=>c.enqueue("owner",t,null,null,null,null,op,false,null,null,{...p,fields:{npc_ac:"16"}}),e=>e.code==="operation_conflict");
+ const {command}=await c.poll("owner",deviceId,token);assert.equal(command.type,"build_npc_sheet");assert.equal(command.expiresAt-command.issuedAt,240000);
+ const data={stage:"native_npc_build_observed",outcome:"complete",persistenceConfirmed:false,scalarCount:1,changedScalars:1,rows:[{index:0,section:"npctrait",rowId:"row-a",status:"created"}]},result={version:command.version,requestId:op,target:t,status:"ok",data,error:null};
+ for(const bad of [{...data,scalarCount:2},{...data,persistenceConfirmed:true},{...data,rows:[]}])await assert.rejects(()=>c.submit("owner",deviceId,token,{...result,data:bad}),e=>e.code==="invalid_result");
+ await c.submit("owner",deviceId,token,result);assert.equal((await c.collect("owner",op)).status,"not_available");assert.deepEqual((await c.collect("owner",op,"write")).result.data,data);
+});

@@ -45,3 +45,12 @@ test("11C tree inventory blocks after revocation, expired result, replacement ro
 test("11D creation session only authorizes a known descendant folder and holds durable flight",async()=>{
  const f=fixture(),p=f.make(),spec={kind:"npc",parentFolderId:"mission-a",name:"New"};assert.equal(await p.prepareCreation(spec,2000),null);await p.approve();assert.equal(await p.prepareCreation({...spec,parentFolderId:"outside"},2000),null);const s=await p.prepareCreation(spec,2000);assert.ok(s);assert.equal(await p.beginCreation(s,"req",{campaignId,characterId:"npc-journal-create"}),true);assert.ok(await p.flight());assert.equal(await p.prepareCreation(spec,2000),null);await p.revoke();assert.equal(await p.creationSnapshot(s),null);assert.ok(await p.flight());
 });
+
+test("11E composite commands require persistent grant, run exactly one native session and do not fall through to PC",async()=>{
+ const f=fixture(),policy=f.make(),calls=[];let ctl;
+ const writer={clear:async()=>{},arm:async()=>{calls.push("arm");assert.equal(await ctl.authorize(npc),true);return {state:"write_enabled"}}};
+ const result={status:"ok",data:{outcome:"complete",persistenceConfirmed:false}};
+ ctl=createController({chromeApi:f.chromeApi,enabled:async()=>true,writer,manualExecute:async()=>{calls.push("manual");return result},folderPolicy:policy,clock:f.now,buildNpc:async(c,guard)=>{calls.push("build");await guard();return result},navigatorFactory:(current,verify,budget)=>({roundTrip:async(g,t,op)=>{assert.equal(budget,240000);calls.push("open");assert.equal(await current(g),true);assert.equal(await verify(g,t),true);const r=await op(async()=>{assert.equal(await verify(g,t),true)},g.expiresAt);calls.push("close");return {state:"verified",result:r}}})});
+ const c={version:"r20-bridge-1",requestId:"12345678-abcd-1234-abcd-123456789abc",type:"build_npc_sheet",target:npc,issuedAt:1000,expiresAt:2000,buildSpec:{fields:{npc_ac:"14"},rows:[]}};
+ assert.equal((await ctl.execute(c)).error,"npc_build_scope_blocked");await ctl.approveFolder();assert.equal((await ctl.execute({...c,target:pc})).error,"npc_build_scope_blocked");assert.deepEqual(calls,[]);assert.deepEqual(await ctl.execute(c),result);assert.deepEqual(calls,["open","arm","build","close"]);assert.equal(await policy.flight(),null);
+});

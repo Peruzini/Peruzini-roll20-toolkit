@@ -25,7 +25,7 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
  const writerReason=value=>{
   if(typeof value!=="string"||value.length>145)return null;
   const safe=/^(?:(?:preflight(?:\[\d{1,2}\])?|precondition:[a-z_]{1,40}|write_uncertain_read_before_retry:[a-z_]{1,40}):)?[a-z_]{1,64}(?::[a-z][a-z0-9_]{0,63})?$/;
-  if(!safe.test(value))return null;
+  if(!safe.test(value)&&!/^npc_build_(?:preflight|verify|scalar_npc(?:abilities|profile|combat|saves|skills)|row_\d{1,2}):[a-z_]{1,64}$/.test(value))return null;
   return value;
  };
  const current=async g=>{if(g?.persistent===true)return !!folderPolicy&&await folderPolicy.current(g);const live=await get(KEY);return !!g&&live?.grantId===g.grantId&&JSON.stringify(live)===JSON.stringify(g)&&clock()<g.expiresAt&&await enabled()};
