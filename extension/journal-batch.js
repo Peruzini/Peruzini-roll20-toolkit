@@ -1,5 +1,6 @@
 (function(root){"use strict";
 const scope=typeof module!=="undefined"&&module.exports?require("./journal-scope.js"):root.PeruziniJournalScope;
+const router=typeof module!=="undefined"&&module.exports?require("./operation-router.js"):root.PeruziniOperationRouter;
 const KEY="peruziniJournalBatch10C",INFLIGHT="peruziniJournalBatchFlight10C",DIAG="peruziniJournalDiagnostic10D10";
 const groups=new Set(["npctrait","npcaction","npcbonusaction","npcreaction","npcaction-l","npcaction-m"]);
 const scalars=new Set(["npc_type","npc_challenge","npc_xp","npc_languages","npc_senses","npc_vulnerabilities","npc_resistances","npc_immunities","npc_condition_immunities","npc_ac","npc_actype","npc_speed","hp","hp_max","npc_hpformula","npc_legendary_actions",...["strength","dexterity","constitution","intelligence","wisdom","charisma"].map(x=>x+"_base"),...["str","dex","con","int","wis","cha"].map(x=>"npc_"+x+"_save_base"),...["acrobatics","animal_handling","arcana","athletics","deception","history","insight","intimidation","investigation","medicine","nature","perception","performance","persuasion","religion","sleight_of_hand","stealth","survival"].map(x=>"npc_"+x+"_base")]);
@@ -83,14 +84,15 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
   if(busy)return block(c,"journal_busy");busy=true;
   let managed=false;
   try{
-   if(c?.type==="read_authorized_journal"){
+   if(router.selectRoute(c)==="npc_inventory"){
     if(c.version!=="r20-bridge-1"||!Number.isSafeInteger(c.expiresAt)||c.expiresAt<=clock()||c.target?.campaignId!==scope.CAMPAIGN||c.target?.characterId!=="journal-authorized")return block(c,"journal_inventory_command_invalid");
     const data=await authorizedInventory();if(!data||clock()>=c.expiresAt)return block(c,"journal_inventory_not_authorized");
     return {version:c.version,requestId:c.requestId,target:c.target,status:"ok",data,error:null};
    }
    const g=await get(KEY),previous=await get(INFLIGHT);
-   if(previous)return block(c,"journal_recovery_required");
-   if(!g)return await manualExecute(c);
+   const route=router.selectRoute(c,{grant:g,recovery:previous});
+   if(route==="recovery")return block(c,"journal_recovery_required");
+   if(route==="manual_sheet")return await manualExecute(c);
    managed=true;
    if(!allowed(c)||g.adoptOpen===true&&c.type!=="read_open_sheet"||!await verify(g,c.target))return block(c,"journal_scope_or_command_blocked");
    await store.set({[INFLIGHT]:{grantId:g.grantId,requestId:c.requestId,target:c.target}});

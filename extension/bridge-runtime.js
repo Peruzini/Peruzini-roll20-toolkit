@@ -1,6 +1,6 @@
 "use strict";
 // Loaded by the packaged service worker; never by a Roll20 content script.
-importScripts("bridge-config.js","bridge-client.js","bridge-agent.js","bridge-pump.js","identity.js","exporter.js","panel-reader.js","read-selection.js","bridge-read.js","general-write.js","batch-contract.js","batch-write.js","journal-scope.js","journal-navigator.js","journal-batch.js");
+importScripts("bridge-config.js","bridge-client.js","bridge-agent.js","bridge-pump.js","identity.js","exporter.js","panel-reader.js","read-selection.js","bridge-read.js","general-write.js","batch-contract.js","batch-write.js","operation-router.js","journal-scope.js","journal-navigator.js","journal-batch.js");
 const BRIDGE_ORIGIN=globalThis.PeruziniBridgeOrigin;
 const bridgeClient=PeruziniBridgeClient.createClient({origin:BRIDGE_ORIGIN,credentials:"include"});
 const READ_KEY="peruziniRemoteReadEnabled";
@@ -9,7 +9,7 @@ const readCommand=PeruziniBridgeRead.createReader({chromeApi:chrome,reader:Peruz
 let journalController;
 const writeCommand=PeruziniGeneralWrite.createWriter({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity,enabled,authorize:target=>journalController?journalController.authorize(target):false});
 const batchCommand=PeruziniBatchWrite.createBatchWriter({writer:writeCommand,readCommand});
-const manualExecute=command=>command.type==="create_sheet_rows"?batchCommand(command):["edit_sheet_fields","manage_sheet_row"].includes(command.type)?writeCommand.execute(command):readCommand(command);
+const manualExecute=PeruziniOperationRouter.createSheetExecutor({readCommand,writeCommand,batchCommand});
 journalController=PeruziniJournalBatch.createController({chromeApi:chrome,enabled,writer:writeCommand,manualExecute,navigatorFactory:grantCurrent=>PeruziniJournalNavigator.createNavigator({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity,enabled,grantCurrent})});
 const pump=PeruziniBridgePump.createPump({
  chromeApi:chrome,client:bridgeClient,enabled,
