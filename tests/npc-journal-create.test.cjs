@@ -12,7 +12,7 @@ function fixture(opts={}){
  const add=(kind,n)=>{if(kind==="folder")p.folders.push({folderId:newId,folderName:n,parentFolderId:"mission"});else{p.members.push({characterId:newId,characterName:n,folderId:"mission"});dialog="owned"}};
  const adapter={control:async(ctx,a,s)=>{
   calls.push(s);assert.equal(a.parentFolderId,"mission");assert.equal(ctx,context);
-  if(s==="menu")return {state:"menu_requested"};
+  if(s==="menu")return opts.preInput?{state:"blocked",reason:"window_not_focused",preInput:true}:opts.uncertainInput?{state:"blocked",reason:"context_menu_input_failed"}:{state:"menu_requested"};
   if(s==="choose"){
    if(opts.blockCreate)return {state:"blocked",reason:"create_control_unverified"};
    if(a.kind==="npc"||!opts.folderDialog)add(a.kind,opts.correctName?a.name:name);
@@ -42,7 +42,7 @@ test("11G4A refuses changed pointer, inactive window or missing permission befor
  const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"};
  for(const why of ["pointer","window","permission"]){let sent=0,detached=0;
  const chromeApi={tabs:{get:async()=>({...ctx,id:1,active:true})},windows:{get:async()=>({focused:why!=="window"})},permissions:{contains:async()=>why!=="permission"},scripting:{executeScript:async arg=>[{frameId:0,result:{state:"menu_pointer",x:why==="pointer"&&arg.args[1]==="menu_pointer"?41:40,y:50}}]},debugger:{attach:async()=>{},detach:async()=>{detached++},sendCommand:async()=>{sent++}}};
- const a=nativeAdapter({chromeApi}),r=await a.control(ctx,{},"menu");assert.equal(r.state,"blocked");assert.equal(sent,0);assert.equal(detached,why==="permission"?0:1);
+ const a=nativeAdapter({chromeApi}),r=await a.control(ctx,{},"menu");assert.equal(r.state,"blocked");assert.equal(sent,0);assert.equal(detached,why==="pointer"?1:0);assert.equal(r.preInput,true);
  }
 });
 
@@ -60,4 +60,23 @@ test("11G4E captured native Journal menu is selected by exact container and LI l
  const a={nonce:"fixture",rootId:"root",parentFolderId:"root",kind:"folder",name:"Test",deadline:Date.now()+2000};
  try{delete global.__peruziniNpcCreate11D;assert.equal((await controlCreation(a,"menu")).state,"menu_pointer");menu.visible=true;assert.equal((await controlCreation(a,"choose")).state,"create_dispatched");assert.equal(folder.clicked,1);assert.equal(character.clicked,undefined);assert.equal(danger.clicked,undefined);assert.equal((await controlCreation(a,"choose")).reason,"ui_busy");}
  finally{global.document=previous.document;global.getComputedStyle=previous.getComputedStyle;if(previous.key===undefined)delete global.__peruziniNpcCreate11D;else global.__peruziniNpcCreate11D=previous.key;}
+});
+
+test("11G4G verified pre-input rejection releases only its own flight; uncertain input retains it",async()=>{
+ for(const opts of [{preInput:true},{uncertainInput:true}]){
+  const f=fixture(opts),r=await f.run(cmd);
+  assert.equal(r.status,"error");
+  assert.match(r.error,opts.preInput?/^npc_create_blocked:window_not_focused$/:/^npc_create_uncertain:context_menu_input_failed$/);
+  assert.deepEqual(f.calls,["menu"]);assert.equal(f.flight(),!opts.preInput);
+ }
+});
+test("11G4G focuses the exact authorized active window before measuring and dispatching once",async()=>{
+ const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},calls=[];let focused=false;
+ const chromeApi={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused}),update:async(id,params)=>{assert.equal(id,2);assert.deepEqual(params,{focused:true});focused=true;calls.push("focus")}},permissions:{contains:async()=>true},scripting:{executeScript:async arg=>{assert.equal(focused,true);calls.push(arg.args[1]);return [{frameId:0,result:{state:"menu_pointer",x:40,y:50}}]}},debugger:{attach:async()=>calls.push("attach"),detach:async()=>calls.push("detach"),sendCommand:async(_t,_m,p)=>calls.push(p.type)}};
+ const r=await nativeAdapter({chromeApi}).control(ctx,{},"menu");assert.deepEqual(r,{state:"menu_requested"});assert.deepEqual(calls,["focus","menu","attach","menu_pointer","mousePressed","mouseReleased","detach"]);
+});
+test("11G4G CDP press rejection is uncertain, never pre-input",async()=>{
+ const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"};let n=0;
+ const chromeApi={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async()=>[{frameId:0,result:{state:"menu_pointer",x:40,y:50}}]},debugger:{attach:async()=>{},detach:async()=>{},sendCommand:async()=>{n++;throw Error("transport")}}};
+ const r=await nativeAdapter({chromeApi}).control(ctx,{},"menu");assert.equal(n,1);assert.deepEqual(r,{state:"blocked",reason:"context_menu_input_failed"});
 });

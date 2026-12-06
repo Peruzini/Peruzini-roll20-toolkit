@@ -167,7 +167,18 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    const step=async(stage,newId=null)=>{if(newId)await assertNew(newId);else await guard();const r=await adapter.control(session.context,{...arg,newId},stage);if(r?.state==="blocked"||!r)throw Error(r?.reason??"native_control_unverified");return r.state};
    // Hold the durable flight from the first native UI action. A partial
    // mouse dispatch may leave a contextual menu open even without creation.
-   attempted=true;if(await step("menu")!=="menu_requested")throw Error("context_menu_unverified");if(await step("choose")!=="create_dispatched")throw Error("create_control_unverified");
+   await guard();
+   attempted=true;
+   const menu=await adapter.control(session.context,{...arg,newId:null},"menu");
+   if(menu?.state==="blocked"&&menu.preInput===true){
+    // The adapter positively attests that no native mouse command was sent.
+    // Release only this operation's marker; never clear an uncertain flight.
+    if(!await adapter.release(session.context,c.requestId))throw Error("release_unconfirmed");
+    attempted=false;
+    throw Error(menu.reason??"native_control_unverified");
+   }
+   if(menu?.state!=="menu_requested")throw Error(menu?.reason??"context_menu_unverified");
+   if(await step("choose")!=="create_dispatched")throw Error("create_control_unverified");
    let entry=null;
    for(let n=0;n<8&&!entry;n++){entry=await findNew();if(!entry)await sleep(200);}
    if(q.kind==="folder"&&!entry){await step("name");for(let n=0;n<12&&!entry;n++){entry=await findNew();if(!entry)await sleep(200);}}
@@ -209,22 +220,37 @@ function nativeAdapter({chromeApi,reader,identity}){
  return {
   control:async(ctx,a,s)=>{
    if(s!=="menu")return inject(ctx,controlCreation,[a,s]);
-   const p=await inject(ctx,controlCreation,[a,"menu"]);
-   if(p?.state!=="menu_pointer")return p;
-   const target={tabId:ctx.tabId};let attached=false;
+   const target={tabId:ctx.tabId};let attached=false,inputStarted=false;
+   const blocked=reason=>({state:"blocked",reason,...(!inputStarted?{preInput:true}:{})});
+   const sameTab=async()=>{const t=await chromeApi.tabs.get(ctx.tabId);return t.active&&t.windowId===ctx.windowId&&t.url===ctx.url};
    try{
-    if(!await chromeApi.permissions.contains({permissions:["debugger"]}))return {state:"blocked",reason:"debugger_permission_missing"};
+    if(!await sameTab()||!await chromeApi.permissions.contains({permissions:["debugger"]}))return blocked("parent_pointer_changed");
+    // Focus only the already authorized, active editor window. Never switch
+    // tabs or open another window. Measure the header after bringing it forward.
+    let w=await chromeApi.windows.get(ctx.windowId);
+    if(!w.focused){
+     if(!await sameTab())return blocked("parent_pointer_changed");
+     await chromeApi.windows.update(ctx.windowId,{focused:true});
+     w=await chromeApi.windows.get(ctx.windowId);
+    }
+    if(!w.focused)return blocked("window_not_focused");
+    if(!await sameTab())return blocked("parent_pointer_changed");
+    const p=await inject(ctx,controlCreation,[a,"menu"]);
+    if(p?.state!=="menu_pointer")return blocked(p?.reason??"native_control_unverified");
     await chromeApi.debugger.attach(target,"1.3");attached=true;
-    const live=await chromeApi.tabs.get(ctx.tabId);
-    if(!live.active||live.windowId!==ctx.windowId||live.url!==ctx.url||!await chromeApi.permissions.contains({permissions:["debugger"]}))return {state:"blocked",reason:"parent_pointer_changed"};
-    const w=await chromeApi.windows.get(ctx.windowId);if(!w.focused)return {state:"blocked",reason:"window_not_focused"};
+    if(!await sameTab()||!await chromeApi.permissions.contains({permissions:["debugger"]}))return blocked("parent_pointer_changed");
+    if(!(await chromeApi.windows.get(ctx.windowId)).focused)return blocked("window_not_focused");
     const again=await inject(ctx,controlCreation,[a,"menu_pointer"]);
-    if(again?.state!=="menu_pointer"||again.x!==p.x||again.y!==p.y||!Number.isFinite(p.x)||!Number.isFinite(p.y))return {state:"blocked",reason:"parent_pointer_changed"};
+    if(again?.state!=="menu_pointer"||again.x!==p.x||again.y!==p.y||!Number.isFinite(p.x)||!Number.isFinite(p.y))return blocked("parent_pointer_changed");
+    // Once dispatch begins, a failed or interrupted CDP request may have
+    // reached the page. Never assert preInput or replay after this point.
+    inputStarted=true;
     await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mousePressed",x:p.x,y:p.y,button:"right",buttons:2,clickCount:1});
     await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mouseReleased",x:p.x,y:p.y,button:"right",buttons:0,clickCount:1});
     return {state:"menu_requested"};
-   }catch{return {state:"blocked",reason:attached?"context_menu_input_failed":"debugger_attach_failed"}}
+   }catch{return blocked(inputStarted?"context_menu_input_failed":attached?"context_menu_preflight_failed":"native_preflight_failed")}
    finally{if(attached)try{await chromeApi.debugger.detach(target)}catch{}}
+
   },
   dialog:(ctx,id)=>inject(ctx,id=>{const ds=Array.from(document.querySelectorAll(".ui-dialog")).filter(d=>d.getClientRects().length&&getComputedStyle(d).visibility==="visible"&&getComputedStyle(d).display!=="none");if(!ds.length)return "none";if(ds.length!==1)return "foreign";const d=ds[0],ids=[d,...Array.from(d.querySelectorAll("[data-characterid],[data-character-id]")).filter(e=>e.closest(".ui-dialog")===d)].flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);return ids.length&&ids.every(x=>x===id)?"owned":"foreign"},[id]),
   identity:async(ctx,id,name)=>{const s=await reader.scan(ctx.tabId),i=s.resolved?.identity;return identity.targetMatches(s.resolved,{campaignId:"21274538",characterId:id})&&i.characterName===name?i:null},
