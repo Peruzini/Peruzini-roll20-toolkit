@@ -1,0 +1,60 @@
+const test=require("node:test"),assert=require("node:assert/strict");
+const {createPolicy,KEY,FLIGHT}=require("../extension/npc-folder-policy.js");
+const {createController}=require("../extension/journal-batch.js");
+const campaignId="21274538",npc={campaignId,characterId:"npc-a"},pc={campaignId,characterId:"pc-a"};
+const member={characterId:npc.characterId,characterName:"NPC A",folderId:"mission-a"};
+function fixture(){
+ let time=1000,enabled=true,permission=true,expands=[],preview={state:"folder_preview",campaignId,rootId:"root-a",members:[member],folders:[{folderId:"root-a",folderName:"Peruzini NPC",parentFolderId:null},{folderId:"mission-a",folderName:"Missão A",parentFolderId:"root-a"}],collapsed:[]},tab={id:1,windowId:2,url:"https://app.roll20.net/editor/",active:true},counter=0;
+ const local={},session={},storage=db=>({get:async k=>({[k]:db[k]}),set:async o=>Object.assign(db,o),remove:async k=>delete db[k]});
+ const chromeApi={storage:{local:storage(local),session:storage(session)},permissions:{contains:async()=>permission},tabs:{query:async()=>[tab],get:async()=>tab},scripting:{executeScript:async()=>[{frameId:0,result:true}]}};
+ const make=()=>createPolicy({chromeApi,enabled:async()=>enabled,clock:()=>time,nonce:()=>"grant-"+(++counter),probe:async(_t,action)=>{if(action){expands.push(action.expandId);preview={...preview,collapsed:preview.collapsed.filter(x=>x!==action.expandId)};return [{frameId:0,result:{state:"folder_expanded",rootId:action.rootId,folderId:action.expandId}}]}return [{frameId:0,result:preview}]},sleep:async()=>{}});
+ return {local,session,chromeApi,make,expands,collapse:ids=>{preview={...preview,collapsed:ids}},now:()=>time,advance:n=>time+=n,move:m=>{preview={...preview,members:m,folders:[...preview.folders,...[...new Set(m.map(x=>x.folderId))].filter(id=>!preview.folders.some(y=>y.folderId===id)).map(id=>({folderId:id,folderName:id,parentFolderId:preview.rootId}))]}},replaceRoot:()=>{preview={...preview,rootId:"root-b"}},disable:()=>{enabled=false},deny:()=>{permission=false},changeTab:()=>{tab={...tab,id:3}},setInactive:()=>{tab={...tab,active:false}}};
+}
+test("11B one local approval survives worker restart and 30-minute boundary, resolves only current descendants",async()=>{
+ const f=fixture(),p=f.make();assert.equal(await p.resolve(npc,2000),null);assert.equal((await p.approve()).state,"npc_folder_approved");assert.ok(f.local[KEY]);f.advance(31*60000);const q=f.make(),g=await q.resolve(npc,f.now()+60000);assert.equal(g.folderId,"mission-a");assert.equal(await q.verify(g,npc),true);assert.equal(await q.resolve(pc,f.now()+60000),null);assert.equal(await q.resolve({...npc,campaignId:"other"},f.now()+60000),null);f.move([{...member,folderId:"mission-b"}]);assert.equal(await q.verify(g,npc),false);assert.equal((await q.resolve(npc,f.now()+60000)).folderId,"mission-b");
+});
+test("11B revocation, root replacement, disabled permission and inactive context stop automatic grants",async()=>{
+ for(const change of [f=>f.replaceRoot(),f=>f.disable(),f=>f.deny(),f=>f.setInactive(),f=>f.move([])]){const f=fixture(),p=f.make();await p.approve();const g=await p.resolve(npc,2000);change(f);assert.equal(await p.verify(g,npc),false);assert.equal(await p.resolve(npc,2000),null);}
+ const f=fixture(),p=f.make();await p.approve();const g=await p.resolve(npc,2000);await p.revoke();assert.equal(await p.current(g),false);assert.equal(f.local[KEY],undefined);
+});
+test("11B current operation binds tab and deadline while future commands can use reopened editor",async()=>{
+ const f=fixture(),p=f.make();await p.approve();const g=await p.resolve(npc,2000);f.changeTab();assert.equal(await p.verify(g,npc),false);assert.equal((await p.resolve(npc,2000)).context.tabId,3);f.advance(1001);assert.equal(await p.resolve(npc,2000),null);
+});
+test("11B durable flight survives worker restart and revoke without automatic retry",async()=>{
+ const f=fixture(),p=f.make();await p.approve();const g=await p.resolve(npc,2000);assert.equal(await p.begin(g,"req",npc),true);assert.ok(f.local[FLIGHT]);const q=f.make();assert.equal((await q.flight()).requestId,"req");assert.equal(await q.begin(g,"retry",npc),false);await q.revoke();assert.ok(await q.flight());assert.equal((await q.approve()).reason,"recovery_required");assert.equal(await q.recoveryScope(await q.flight()),true);await q.clearFlight();assert.equal(await q.flight(),null);
+});
+test("11B integration: persistent NPC commands arm only verified target; manual PC remains explicit; failure preserves lock",async()=>{
+ const f=fixture(),policy=f.make(),calls=[];let ctl,activeTarget,fail=false;
+ const writer={clear:async()=>{},arm:async()=>{calls.push("arm");assert.equal(await ctl.authorize(activeTarget),true);return {state:"write_enabled"}}};
+ const result={status:"ok",data:{persistenceConfirmed:false}};
+ ctl=createController({chromeApi:f.chromeApi,enabled:async()=>true,writer,manualExecute:async c=>{calls.push("execute:"+c.target.characterId);return result},folderPolicy:policy,clock:f.now,navigatorFactory:(current,verify)=>({roundTrip:async(g,t,op)=>{activeTarget=t;calls.push("open");assert.equal(await current(g),true);assert.equal(await verify(g,t),true);assert.equal(await ctl.authorize(pc),false);const r=await op(async()=>{assert.equal(await verify(g,t),true)});return fail?{state:"blocked",reason:"close_unconfirmed",recoveryRequired:true}:{state:"verified",result:r}}})});
+ const command={version:"r20-bridge-1",requestId:"req",type:"edit_sheet_fields",target:npc,expiresAt:2000,edits:[{section:null,rowId:null,field:"npc_senses",before:"",after:"12"}]};
+ assert.equal((await ctl.approveFolder()).state,"npc_folder_approved");assert.deepEqual(await ctl.execute(command),result);assert.deepEqual(await ctl.execute({...command,requestId:"second"}),result);assert.equal(calls.filter(x=>x==="open").length,2);assert.equal(await policy.flight(),null);
+ assert.deepEqual(await ctl.execute({...command,target:pc}),result);assert.equal(calls.filter(x=>x==="open").length,2);assert.equal(calls.filter(x=>x==="arm").length,2);assert.equal(await ctl.authorize(pc),true);
+ await ctl.cancel();assert.equal((await ctl.folderStatus()).state,"npc_folder_approved");fail=true;assert.equal((await ctl.execute(command)).status,"error");assert.ok(await policy.flight());assert.equal((await ctl.execute(command)).error,"journal_recovery_required");assert.equal((await ctl.folderStatus()).state,"npc_folder_approved");await ctl.revokeFolder();assert.equal((await ctl.folderStatus()).state,"npc_folder_idle");assert.ok(await policy.flight());assert.equal((await ctl.recover()).state,"journal_idle");assert.equal(await policy.flight(),null);
+});
+
+test("11C tree requires persistent grant, expands only known collapsed folders, paginates with stable snapshot",async()=>{
+ const f=fixture(),p=f.make(),q={offset:0,limit:2,snapshot:null};assert.equal(await p.page(q,2000),null);await p.approve();f.collapse(["root-a","mission-a"]);const a=await p.page(q,2000);assert.ok(a);assert.deepEqual(f.expands,["root-a","mission-a"]);assert.equal(a.total,3);assert.equal(a.entries.length,2);assert.equal(await p.verifyPage(a),true);const b=await p.page({offset:2,limit:2,snapshot:a.snapshot},2000);assert.equal(b.entries.length,1);assert.equal(b.snapshot,a.snapshot);f.move([]);assert.equal(await p.verifyPage(a),false);assert.equal(await p.page({offset:2,limit:2,snapshot:a.snapshot},2000),null);
+});
+test("11C tree inventory blocks after revocation, expired result, replacement root or uncertain flight",async()=>{
+ for(const change of [async(f,p)=>p.revoke(),async(f,p)=>f.replaceRoot(),async(f,p)=>f.advance(120001),async(f,p)=>{const g=await p.resolve(npc,2000);await p.begin(g,"req",npc)}]){
+ const f=fixture(),p=f.make();await p.approve();const a=await p.page({offset:0,limit:100,snapshot:null},2000);assert.ok(a);await change(f,p);assert.equal(await p.verifyPage(a),false);}
+});
+
+test("11D creation session only authorizes a known descendant folder and holds durable flight",async()=>{
+ const f=fixture(),p=f.make(),spec={kind:"npc",parentFolderId:"mission-a",name:"New"};assert.equal(await p.prepareCreation(spec,2000),null);await p.approve();assert.equal(await p.prepareCreation({...spec,parentFolderId:"outside"},2000),null);const s=await p.prepareCreation(spec,2000);assert.ok(s);assert.equal(await p.beginCreation(s,"req",{campaignId,characterId:"npc-journal-create"}),true);assert.ok(await p.flight());assert.equal(await p.prepareCreation(spec,2000),null);await p.revoke();assert.equal(await p.creationSnapshot(s),null);assert.ok(await p.flight());
+});
+
+test("11E composite commands require persistent grant, run exactly one native session and do not fall through to PC",async()=>{
+ const f=fixture(),policy=f.make(),calls=[];let ctl;
+ const writer={clear:async()=>{},arm:async()=>{calls.push("arm");assert.equal(await ctl.authorize(npc),true);return {state:"write_enabled"}}};
+ const result={status:"ok",data:{outcome:"complete",persistenceConfirmed:false}};
+ ctl=createController({chromeApi:f.chromeApi,enabled:async()=>true,writer,manualExecute:async()=>{calls.push("manual");return result},folderPolicy:policy,clock:f.now,buildNpc:async(c,guard)=>{calls.push("build");await guard();return result},navigatorFactory:(current,verify,budget)=>({roundTrip:async(g,t,op)=>{assert.equal(budget,240000);calls.push("open");assert.equal(await current(g),true);assert.equal(await verify(g,t),true);const r=await op(async()=>{assert.equal(await verify(g,t),true)},g.expiresAt);calls.push("close");return {state:"verified",result:r}}})});
+ const c={version:"r20-bridge-1",requestId:"12345678-abcd-1234-abcd-123456789abc",type:"build_npc_sheet",target:npc,issuedAt:1000,expiresAt:2000,buildSpec:{fields:{npc_ac:"14"},rows:[]}};
+ assert.equal((await ctl.execute(c)).error,"npc_build_scope_blocked");await ctl.approveFolder();assert.equal((await ctl.execute({...c,target:pc})).error,"npc_build_scope_blocked");assert.deepEqual(calls,[]);assert.deepEqual(await ctl.execute(c),result);assert.deepEqual(calls,["open","arm","build","close"]);assert.equal(await policy.flight(),null);
+});
+
+test("11F group lock survives worker restart, tracks progress and can be recovered without automatic replay",async()=>{
+ const f=fixture(),p=f.make();assert.equal(await p.prepareGroup("group",2000),null);await p.approve();const s=await p.prepareGroup("group",2000);assert.ok(s);assert.equal(await p.beginGroup(s),true);assert.equal(await p.groupCurrent(s),true);await p.checkpointGroup(s,[{index:0,kind:"create",characterId:"new",status:"complete",error:null}]);const q=f.make();assert.equal((await q.groupFlight()).progress[0].characterId,"new");assert.equal(await q.prepareGroup("other",2000),null);await q.revoke();assert.equal(await q.groupCurrent(s),false);assert.ok(await q.groupFlight());await q.clearGroup();assert.equal(await q.groupFlight(),null);
+});

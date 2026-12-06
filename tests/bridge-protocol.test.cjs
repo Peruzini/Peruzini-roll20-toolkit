@@ -1,0 +1,13 @@
+const test=require("node:test"),assert=require("node:assert/strict");
+const {VERSION,validateCommand,validateResult}=require("../bridge/protocol.cjs");
+const now=1000000,target={campaignId:"game-test",characterId:"char-test"},c={version:VERSION,requestId:"12345678-abcd-1234-abcd-123456789abc",type:"read_open_sheet",target,issuedAt:now-1000,expiresAt:now+30000};
+const result={version:VERSION,requestId:c.requestId,status:"ok",target,data:{schemaVersion:"0.3.0",identity:target,coverage:{status:"partial"}},error:null};
+test("valid read-only command",()=>assert.equal(validateCommand(c,now),c));
+test("writes and arbitrary JS rejected",()=>{for(const type of ["write","execute_script","delete","add_item"])assert.throws(()=>validateCommand({...c,type},now));});
+test("unexpected payload rejected",()=>assert.throws(()=>validateCommand({...c,script:"anything"},now)));
+test("expired and excessively long commands rejected",()=>{assert.throws(()=>validateCommand({...c,expiresAt:now},now));assert.throws(()=>validateCommand({...c,expiresAt:now+100000},now));});
+test("exact target required",()=>assert.throws(()=>validateCommand({...c,target:{campaignId:"game-test"}},now)));
+test("matching readback accepted",()=>assert.equal(validateResult(result,c),result));
+test("mismatched character or request rejected",()=>{assert.throws(()=>validateResult({...result,requestId:"other"},c));assert.throws(()=>validateResult({...result,data:{...result.data,identity:{...target,characterId:"other"}}},c));});
+test("non-success result cannot contain sheet data",()=>assert.throws(()=>validateResult({...result,status:"unavailable",error:"offline"},c)));
+test("unavailable is explicit, not a fake success",()=>assert.doesNotThrow(()=>validateResult({...result,status:"unavailable",data:null,error:"offline"},c)));

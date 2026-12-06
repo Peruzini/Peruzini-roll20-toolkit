@@ -1,0 +1,159 @@
+(function(root){"use strict";
+const CAMPAIGN="21274538",FOLDER="Peruzini NPC",KEY="peruziniNpcFolderGrant11B",FLIGHT="peruziniNpcFolderFlight11B",GROUP="peruziniNpcGroupFlight11F";
+const id=v=>typeof v==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(v);
+function inspectRoot(action=null){
+ const fail=reason=>({state:"folder_blocked",reason});
+ try{
+  if(String(globalThis.campaign_id??"")!=="21274538")return fail("campaign_mismatch");
+  const visible=e=>!!(e?.isConnected&&e.getClientRects().length&&getComputedStyle(e).visibility==="visible"&&getComputedStyle(e).display!=="none");
+  const all=(e,s)=>Array.from(e.querySelectorAll(s)),valid=v=>typeof v==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(v);
+  const roots=all(document,"#journalfolderroot").filter(visible);if(roots.length!==1)return fail("journal_not_visible");
+  const folders=all(roots[0],"li.dd-folder[data-globalfolderid]").filter(e=>e.closest("#journalfolderroot")===roots[0]);
+  if(folders.length>1000)return fail("folder_schema");
+  const matches=folders.filter(f=>Array.from(f.children).some(h=>h.classList.contains("dd-content")&&h.textContent.trim()==="Peruzini NPC"));
+  if(matches.length!==1)return fail("root_not_unique");
+  const root=matches[0],rootId=root.getAttribute("data-globalfolderid");
+  if(!valid(rootId)||!visible(root)||folders.filter(f=>f.getAttribute("data-globalfolderid")===rootId).length!==1)return fail("root_unverified");
+  const members=[],folderEntries=[],collapsed=[],seen=new Set(),visited=new Set();let expandTarget=null;
+  function walk(folder,depth,parentFolderId=null){
+   if(depth>20)throw Error("folder_depth");
+   const folderId=folder.getAttribute("data-globalfolderid");
+   if(!valid(folderId)||visited.has(folderId)||folders.filter(f=>f.getAttribute("data-globalfolderid")===folderId).length!==1)throw Error("folder_identity");
+   visited.add(folderId);
+   const headers=Array.from(folder.children).filter(e=>e.classList.contains("dd-content"));
+   const folderName=headers.length===1?headers[0].textContent.trim():"";
+   if(!folderName||folderName.length>160||/[\u0000-\u001f]/.test(folderName))throw Error("folder_name");
+   folderEntries.push({folderId,folderName,parentFolderId});
+   const lists=Array.from(folder.children).filter(e=>e.tagName==="OL"&&e.classList.contains("dd-list"));
+   if(lists.length>1)throw Error("folder_schema");
+   const controls=all(folder,'button[data-action="expand"]').filter(e=>e.closest("[data-globalfolderid]")===folder&&visible(e)&&!e.disabled&&e.getAttribute("aria-disabled")!=="true");
+   if((lists.length&&!visible(lists[0]))||folder.classList.contains("dd-collapsed")||controls.length){
+    collapsed.push(folderId);
+    if(action?.expandId===folderId)expandTarget=controls.length===1?controls[0]:null;
+    return;
+   }
+   if(!lists.length)return;
+   const list=lists[0],rows=all(list,"[data-itemid]").filter(e=>e.closest("[data-globalfolderid]")===folder&&e.classList.contains("character")&&!e.classList.contains("handout"));
+   const owner=e=>{let p=e;while(p&&p.parentElement!==list)p=p.parentElement;return p};
+   if(rows.some(e=>!owner(e))||new Set(rows.map(owner)).size!==rows.length)throw Error("member_ambiguous");
+   for(const row of rows){
+    const characterId=row.getAttribute("data-itemid");if(!valid(characterId)||seen.has(characterId))throw Error("member_identity");seen.add(characterId);
+    if(row.classList.contains("archived")||row.classList.contains("is-archived")||["1","true"].includes(row.getAttribute("data-archived"))||!visible(row))continue;
+    const names=all(row,".name").filter(e=>e.closest("[data-itemid]")===row&&visible(e));
+    const characterName=names.length===1?names[0].textContent.trim():"";
+    if(!characterName||characterName.length>160||/[\u0000-\u001f]/.test(characterName))throw Error("member_name");
+    members.push({characterId,characterName,folderId});if(members.length>1000)throw Error("member_limit");
+   }
+   for(const child of folders.filter(f=>f.parentElement===list&&visible(f)))walk(child,depth+1,folderId);
+  }
+  walk(root,0,null);
+  if(action){
+   if(action.rootId!==rootId||!valid(action.expandId)||!collapsed.includes(action.expandId)||!expandTarget)return fail("expand_control_unverified");
+   if(all(document,".ui-dialog").some(visible))return fail("dialog_open");
+   expandTarget.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+   const r=expandTarget.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2,hit=document.elementFromPoint(x,y);
+   if(!visible(expandTarget)||!hit||(hit!==expandTarget&&!expandTarget.contains(hit)))return fail("expand_obstructed");
+   expandTarget.click();return {state:"folder_expanded",rootId,folderId:action.expandId};
+  }
+  return {state:"folder_preview",campaignId:"21274538",rootId,members,folders:folderEntries,collapsed};
+ }catch{return fail("root_scan_failed")}
+}
+function validPreview(p){
+ const validName=x=>typeof x==="string"&&x.length>0&&x.length<=160&&x.trim()===x&&!/[\u0000-\u001f]/.test(x);
+ if(p?.state!=="folder_preview"||p.campaignId!==CAMPAIGN||!id(p.rootId)||!Array.isArray(p.members)||p.members.length>1000||!Array.isArray(p.folders)||p.folders.length<1||p.folders.length>1000||!Array.isArray(p.collapsed)||new Set(p.collapsed).size!==p.collapsed.length)return false;
+ const byId=new Map(p.folders.map(f=>[f?.folderId,f]));
+ if(byId.size!==p.folders.length||byId.get(p.rootId)?.folderName!==FOLDER||byId.get(p.rootId)?.parentFolderId!==null||p.collapsed.some(x=>!byId.has(x)))return false;
+ for(const f of p.folders){
+  if(!id(f?.folderId)||!validName(f.folderName))return false;
+  let cur=f;const seen=new Set();
+  while(cur.folderId!==p.rootId){if(seen.has(cur.folderId)||seen.size>=20)return false;seen.add(cur.folderId);cur=byId.get(cur.parentFolderId);if(!cur)return false;}
+ }
+ return new Set(p.members.map(m=>m?.characterId)).size===p.members.length&&p.members.every(m=>id(m?.characterId)&&byId.has(m.folderId)&&validName(m.characterName));
+}
+function validGrant(g){return g?.version===1&&id(g.grantId)&&g.campaignId===CAMPAIGN&&id(g.rootId)&&Number.isSafeInteger(g.approvedAt);}
+function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomUUID(),probe=null,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
+ const store=chromeApi.storage.local;
+ let epoch=0;
+ const get=async()=>{const g=(await store.get(KEY))[KEY];return validGrant(g)?g:null};
+ const access=async()=>await enabled()&&await chromeApi.permissions.contains({origins:["https://app.roll20.net/*"],permissions:["debugger"]});
+ async function scan(action=null){try{
+  if(!await access())return null;
+  const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>{try{const u=new URL(t.url);return u.origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(u.pathname)}catch{return false}});
+  if(tabs.length!==1||!tabs[0].active)return null;
+  const t=tabs[0],context={tabId:t.id,windowId:t.windowId,url:t.url};
+  const r=probe?await probe(t,action):await chromeApi.scripting.executeScript({target:{tabId:t.id,frameIds:[0]},world:"MAIN",func:inspectRoot,args:[action]});
+  const p=r.length===1&&r[0].frameId===0?r[0].result:null,live=await chromeApi.tabs.get(t.id);
+  if(!(action?p?.state==="folder_expanded"&&p.rootId===action.rootId&&p.folderId===action.expandId:validPreview(p))||!live.active||live.id!==t.id||live.windowId!==t.windowId||live.url!==t.url||!await access())return null;
+  return {p,context};
+ }catch{return null}}
+ const same=(a,b)=>!!a&&!!b&&a.grantId===b.grantId&&a.rootId===b.rootId&&a.campaignId===b.campaignId&&a.approvedAt===b.approvedAt;
+ const revoke=async()=>{epoch++;await store.remove(KEY);return {state:"npc_folder_revoked"}};
+ const approve=async()=>{
+  const e=epoch;if(await flight())return {state:"journal_blocked",reason:"recovery_required"};
+  const s=await scan();if(!s||e!==epoch)return {state:"journal_blocked",reason:"root_unverified"};
+  const g={version:1,grantId:nonce(),campaignId:CAMPAIGN,rootId:s.p.rootId,approvedAt:clock()};
+  if(!validGrant(g))return {state:"journal_blocked",reason:"grant_invalid"};
+  await store.set({[KEY]:g});if(e!==epoch){await store.remove(KEY);return {state:"journal_blocked",reason:"cancelled"}}
+  return {state:"npc_folder_approved",folderName:FOLDER,campaignId:CAMPAIGN,rootId:g.rootId,count:s.p.members.length};
+ };
+ async function expandTree(g,deadline,targetId=null){
+  let s=await scan();const attempted=new Set();
+  for(let n=0;n<100&&s&&clock()<deadline;n++){
+   if(s.p.rootId!==g.rootId||!same(g,await get()))return null;
+   if(targetId&&s.p.members.some(m=>m.characterId===targetId))return s;
+   const collapsed=s.p.collapsed??[];if(!collapsed.length)return s;
+   const expandId=collapsed.find(x=>!attempted.has(x));if(!expandId)return null;
+   attempted.add(expandId);if(!await scan({rootId:g.rootId,expandId}))return null;
+   s=await scan();
+   for(let poll=0;poll<4&&s?.p.collapsed?.includes(expandId)&&clock()<deadline;poll++){await sleep(150);if(!same(g,await get()))return null;s=await scan();}
+   if(!s||s.p.collapsed?.includes(expandId))return null;
+  }
+  return null;
+ }
+ async function resolve(target,deadline,expand=false){
+  const g=await get();if(!g||target?.campaignId!==g.campaignId||!id(target.characterId)||!Number.isSafeInteger(deadline)||deadline<=clock())return null;
+  const s=expand?await expandTree(g,deadline,target.characterId):await scan();if(!s||s.p.rootId!==g.rootId||!same(g,await get()))return null;
+  const m=s.p.members.find(x=>x.characterId===target.characterId);if(!m)return null;
+  return {persistent:true,folderGrant:g,grantId:g.grantId,campaignId:g.campaignId,parentFolderId:g.rootId,folderId:m.folderId,context:s.context,members:[{characterId:m.characterId,characterName:m.characterName}],expiresAt:deadline};
+ }
+ const current=async g=>g?.persistent===true&&clock()<g.expiresAt&&same(g.folderGrant,await get())&&await access();
+ const verify=async(g,t)=>{if(!await current(g))return false;const fresh=await resolve(t,g.expiresAt);return !!fresh&&JSON.stringify(fresh)===JSON.stringify(g)&&await current(g)};
+ const flight=async()=>(await store.get(FLIGHT))[FLIGHT]??null;
+ const begin=async(g,requestId,target)=>{if(await flight()||!await verify(g,target))return false;await store.set({[FLIGHT]:{grantId:g.grantId,requestId,target,rootId:g.parentFolderId}});return true};
+ const clearFlight=async()=>store.remove(FLIGHT);
+ const recoveryScope=async f=>{const s=await scan();return !!s&&s.p.rootId===f?.rootId&&s.p.campaignId===f?.target?.campaignId};
+ const page=async(query,deadline,expand=true)=>{
+  if(!validQuery(query)||await flight())return null;const g=await get();if(!g||clock()>=deadline)return null;
+  const s=expand?await expandTree(g,deadline):await scan();if(!s||s.p.rootId!==g.rootId||!same(g,await get())||s.p.collapsed?.length||!Array.isArray(s.p.folders)||clock()>=deadline)return null;
+  const entries=[...s.p.folders.map(x=>({kind:"folder",id:x.folderId,name:x.folderName,parentFolderId:x.parentFolderId})),...s.p.members.map(x=>({kind:"character",id:x.characterId,name:x.characterName,parentFolderId:x.folderId}))].sort((a,b)=>a.kind.localeCompare(b.kind)||a.id.localeCompare(b.id));
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(entries)))),b=>b.toString(16).padStart(2,"0")).join("");
+  if(query.snapshot&&query.snapshot!==digest||query.offset>entries.length||!same(g,await get())||await flight())return null;
+  const observedAt=clock();return {campaignId:CAMPAIGN,rootId:g.rootId,folderName:FOLDER,snapshot:digest,offset:query.offset,limit:query.limit,total:entries.length,entries:entries.slice(query.offset,query.offset+query.limit),observedAt,expiresAt:observedAt+120000};
+ };
+ const verifyPage=async d=>{if(!d||d.expiresAt<=clock()||d.observedAt>clock())return false;const fresh=await page({offset:d.offset,limit:d.limit,snapshot:d.snapshot},d.expiresAt,false);return !!fresh&&fresh.rootId===d.rootId&&fresh.total===d.total&&JSON.stringify(fresh.entries)===JSON.stringify(d.entries)};
+ const prepareCreation=async(q,deadline)=>{
+  if(await flight()||clock()>=deadline)return null;const g=await get();if(!g)return null;
+  const s=await expandTree(g,deadline);if(!s||s.p.collapsed.length||!s.p.folders.some(f=>f.folderId===q.parentFolderId)||!same(g,await get()))return null;
+  return {grant:g,rootId:g.rootId,parentFolderId:q.parentFolderId,context:s.context,deadline,preview:s.p};
+ };
+ const creationSnapshot=async a=>{if(clock()>=a.deadline||!same(a.grant,await get()))return null;const s=await scan();return s&&s.p.rootId===a.rootId&&JSON.stringify(s.context)===JSON.stringify(a.context)&&s.p.folders.some(f=>f.folderId===a.parentFolderId)&&!s.p.collapsed.includes(a.parentFolderId)&&same(a.grant,await get())?s.p:null};
+ const beginCreation=async(a,requestId,target)=>{if(await flight()||!await creationSnapshot(a))return false;await store.set({[FLIGHT]:{grantId:a.grant.grantId,requestId,target,rootId:a.rootId,kind:"journal_creation"}});return true};
+ const groupFlight=async()=>(await store.get(GROUP))[GROUP]??null;
+ const prepareGroup=async(requestId,deadline)=>{
+  if(await flight()||await groupFlight()||clock()>=deadline)return null;const g=await get();if(!g)return null;
+  const s=await expandTree(g,deadline);if(!s||s.p.collapsed.length||!same(g,await get()))return null;
+  return {requestId,deadline,grant:g,rootId:g.rootId,context:s.context,preview:s.p};
+ };
+ const groupCurrent=async a=>{
+  const lock=await groupFlight();if(!a||!lock||lock.requestId!==a.requestId||lock.grantId!==a.grant.grantId||clock()>=a.deadline||!same(a.grant,await get()))return false;
+  const s=await scan();return !!s&&s.p.rootId===a.rootId&&JSON.stringify(s.context)===JSON.stringify(a.context)&&same(a.grant,await get());
+ };
+ const beginGroup=async a=>{if(await flight()||await groupFlight()||clock()>=a.deadline||!same(a.grant,await get()))return false;await store.set({[GROUP]:{requestId:a.requestId,grantId:a.grant.grantId,rootId:a.rootId,target:{campaignId:CAMPAIGN,characterId:"npc-group"},progress:[]}});return true};
+ const checkpointGroup=async(a,progress)=>{const g=await groupFlight();if(g?.requestId===a.requestId)await store.set({[GROUP]:{...g,progress:progress.map(r=>({...r}))}})};
+ const clearGroup=async a=>{const g=await groupFlight();if(!a||g?.requestId===a.requestId)await store.remove(GROUP)};
+ const status=async()=>{const g=await get();return {state:g?"npc_folder_approved":"npc_folder_idle",folderName:FOLDER,...(g?{campaignId:g.campaignId,rootId:g.rootId,approvedAt:g.approvedAt}:{})}};
+ return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation,groupFlight,prepareGroup,groupCurrent,beginGroup,checkpointGroup,clearGroup};
+}
+function validQuery(q){return !!q&&Object.keys(q).length===3&&Number.isSafeInteger(q.offset)&&q.offset>=0&&q.offset<=2000&&Number.isSafeInteger(q.limit)&&q.limit>=1&&q.limit<=100&&(q.snapshot===null||typeof q.snapshot==="string"&&/^[a-f0-9]{64}$/.test(q.snapshot));}
+const api={inspectRoot,validPreview,validGrant,validQuery,createPolicy,KEY,FLIGHT,GROUP};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcFolderPolicy=api;
+})(globalThis);

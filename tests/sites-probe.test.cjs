@@ -1,0 +1,10 @@
+const {test}=require("node:test"),assert=require("node:assert/strict");
+const {probe,validateOrigin}=require("../diagnostics/sites-probe.js");
+const origin="https://fixture.chatgpt.site";
+const success=()=>Response.json({servidor:"operacional",extensao_chrome:"desconectada",pareamento:"nao_pareado",verificado_em:"2026-12-04T12:00:00Z"});
+test("requires exact HTTPS Sites origin",()=>{assert.equal(validateOrigin(origin),origin);for(const v of ["http://fixture.chatgpt.site","https://fixture.chatgpt.site/a","https://fixture.chatgpt.site.evil.test","https://user@fixture.chatgpt.site"])assert.throws(()=>validateOrigin(v));});
+test("probes only fixed GET endpoint with omit/include and no redirect follow",async()=>{const calls=[];const r=await probe(origin,{fetcher:(url,o)=>{calls.push([url,o]);return o.credentials==="omit"?new Response(null,{status:401}):success();}});assert.equal(r.conclusion,"authenticated_read_confirmed");assert.deepEqual(calls.map(([u,o])=>[u,o.method,o.credentials,o.redirect]),[[origin+"/api/status","GET","omit","manual"],[origin+"/api/status","GET","include","manual"]]);assert.ok(calls.every(([,o])=>!o.body&&!o.headers.Authorization));});
+test("401/403 remain blocked",async()=>{const r=await probe(origin,{fetcher:()=>new Response(null,{status:401})});assert.equal(r.conclusion,"authentication_not_available");});
+test("HTML login, invalid JSON and network errors never count as success",async()=>{for(const f of [()=>new Response("login"),()=>Response.json({}),()=>{throw Error("network");}])assert.equal((await probe(origin,{fetcher:f})).conclusion,"inconclusive");});
+test("unexpected anonymous access is flagged",async()=>assert.equal((await probe(origin,{fetcher:success})).conclusion,"unexpected_unauthenticated_access"));
+test("does not follow redirect",async()=>{const r=await probe(origin,{fetcher:()=>new Response(null,{status:302,headers:{Location:"https://example.test/"}})});assert.equal(r.include.outcome,"redirect");assert.equal(r.conclusion,"authentication_not_available");});
