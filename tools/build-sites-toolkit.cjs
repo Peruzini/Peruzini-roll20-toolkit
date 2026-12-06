@@ -9,7 +9,7 @@ function build(origin,destination,source=path.resolve(__dirname,"../extension"))
  if(!relative||!relative.startsWith(".."+path.sep)&&relative!==".."&&!path.isAbsolute(relative))throw Error("Destination cannot be inside source");
  fs.cpSync(source,dest,{recursive:true,errorOnExist:true,force:false});
  const manifestPath=path.join(dest,"manifest.json"),m=JSON.parse(fs.readFileSync(manifestPath,"utf8"));
- m.version="0.13.15";m.minimum_chrome_version="120";
+ m.version="0.13.16";m.minimum_chrome_version="120";
  m.description="Roll20 Toolkit with optional authenticated private Sites pairing.";
  m.permissions=[...new Set([...m.permissions,"storage","alarms","debugger"])];
  m.optional_host_permissions=[...new Set([...m.optional_host_permissions,origin+"/*"])];

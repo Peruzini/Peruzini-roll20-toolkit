@@ -2,7 +2,7 @@ const test=require("node:test"),assert=require("node:assert/strict"),vm=require(
 const {control,controlRow}=require("../extension/general-write.js");
 // Minimal deterministic DOM fixture: models the published Legacy sibling flags,
 // repeating rows and CSS hit-test results; not a replacement for real Chrome.
-function fixture({obstruction="center",hidden=false,section="inventory",field="itemweight",qualified=false,page="core",tab="core",normalizedFlag=false,adjacentControls=false,wrongControls=false,buttonTag="button",mirror=false,duplicateControls=false,npc=false,sectionHidden=false,npcMain=false,npcFlagHidden=false,wrongNpcFlag=false,npcRowGear=false}={}){
+function fixture({obstruction="center",hidden=false,section="inventory",field="itemweight",qualified=false,page="core",tab="core",normalizedFlag=false,adjacentControls=false,wrongControls=false,buttonTag="button",mirror=false,duplicateControls=false,npc=false,sectionHidden=false,npcMain=false,npcFlagHidden=false,wrongNpcFlag=false,npcRowGear=false,wrappedGear=false,unnamedGear=false,duplicateGear=false,wrongGearName=false}={}){
  const rect={left:100,right:140,top:100,bottom:120,width:40,height:20};
  function matches(node,selector){
   return selector.split(",").some(raw=>{
@@ -49,7 +49,9 @@ function fixture({obstruction="center",hidden=false,section="inventory",field="i
  const item=node("div",section==="inventory"?"sheet-item":"sheet-attack",{},row);
  const flagName=npcRowGear?"npc_options-flag":section==="inventory"?"inventorysubflag":"options-flag",panelClass=npcRowGear?"sheet-npc_options":section==="inventory"?"sheet-subitem":"sheet-options";
  const attrFlag=normalizedFlag?flagName.replace(/-/g,"_"):flagName;
- const flag=node("input","sheet-"+flagName,{type:"checkbox",name:qualified?"attr_repeating_"+section+"_fixture-row_"+attrFlag:"attr_"+attrFlag},item);
+ const flagParent=wrappedGear?node("label","sheet-gear",{},item):item;
+ const flag=node("input","sheet-"+flagName,{type:"checkbox",name:unnamedGear?"":wrongGearName?"attr_attack_flag":qualified?"attr_repeating_"+section+"_fixture-row_"+attrFlag:"attr_"+attrFlag},flagParent);
+ if(duplicateGear)node("input","sheet-"+flagName,{type:"checkbox",name:""},flagParent);
  const panel=node("div",panelClass,{},item);panel.hiddenWhen=()=>hidden&&!flag.checked;
  const e=node("input","sheet-weight",{name:qualified?"attr_repeating_"+section+"_fixture-row_"+field:"attr_"+field},hidden?panel:item);
  if(mirror){const m=node("input","",{name:e.name},row);m.hiddenWhen=()=>true;}
@@ -211,4 +213,20 @@ test("10G4D post-input observation is distinct from ordinary probe and never ope
  assert.equal(f.fieldProbe("post_input_probe",patch,"outro").status,"blocked");
  assert.equal(f.mainFlag.checked,false);assert.equal(f.mainFlag.clicks,undefined);
  assert.equal(f.fieldProbe("point",patch,patch.after).status,"blocked");
+});
+
+
+test("10G4E exact row gear can be wrapped or unnamed, including normalized names",()=>{
+ for(const opts of [{wrappedGear:true},{unnamedGear:true},{wrappedGear:true,unnamedGear:true},{normalizedFlag:true,qualified:true}]){
+  const f=fixture({npc:true,npcMain:true,npcRowGear:true,section:"npcaction",field:"name",hidden:true,obstruction:"none",...opts});
+  assert.equal(f.probe("prepare").status,"ready");assert.equal(f.flag.clicks,1);
+  assert.equal(f.mainFlag.checked,false);assert.equal(f.unrelated.checked,false);
+ }
+});
+test("10G4E ambiguous or nonpresentation row checkbox never receives a click",()=>{
+ for(const opts of [{duplicateGear:true},{wrongGearName:true}]){
+  const f=fixture({npc:true,npcMain:true,npcRowGear:true,section:"npcaction",field:"name",hidden:true,obstruction:"none",wrappedGear:true,...opts});
+  assert.equal(f.probe("prepare").status,"blocked");assert.equal(f.flag.checked,false);
+  assert.equal(f.mainFlag.checked,false);assert.equal(f.unrelated.checked,false);
+ }
 });

@@ -91,8 +91,11 @@ function control(identity,edit,mode,expected,deadline){
   for(let p=e.parentElement;p&&p!==sheet;p=p.parentElement){
    const siblings=Array.from(p.parentElement?.children??[]),at=siblings.indexOf(p);
    const before=at<0?[]:siblings.slice(0,at);
-   for(const t of before){
-    if(t.tagName!=="INPUT"||t.type!=="checkbox"||t.disabled||t.closest(".charsheet")!==sheet)continue;
+   // Legacy action gears may be wrapped or unnamed. Only known gear classes
+   // in the preceding sibling subtree of the exact target panel qualify.
+   const siblingFlags=actualMode==="npc"&&!scalar?before.flatMap(x=>[x,...Array.from(x.querySelectorAll('input[type="checkbox"]'))]):before;
+   for(const t of siblingFlags){
+    if(t.tagName!=="INPUT"||t.type!=="checkbox"||t.disabled||t.readOnly||t.closest("[inert]")||t.closest(".charsheet")!==sheet)continue;
     const cls=c=>t.classList.contains(c)||t.classList.contains("sheet-"+c);
     const panel=c=>p.classList.contains(c)||p.classList.contains("sheet-"+c);
     const isFlag=n=>{
@@ -100,7 +103,10 @@ function control(identity,edit,mode,expected,deadline){
      return names.some(name=>t.name==="attr_"+name||edit.section!==null&&t.name==="attr_repeating_"+edit.section+"_"+edit.rowId+"_"+name);
     };
     const npcMain=actualMode==="npc"&&scalar&&cls("npc_options-flag")&&t.name==="attr_npc_options-flag"&&panel("npc_options")&&!t.closest("[data-reprowid],[data-rep-row-id],.repitem");
-    const npcRow=actualMode==="npc"&&!scalar&&cls("npc_options-flag")&&isFlag("npc_options-flag")&&panel("npc_options");
+    const npcRow=actualMode==="npc"&&!scalar&&(
+     cls("npc_options-flag")&&(isFlag("npc_options-flag")||!t.name)&&panel("npc_options")||
+     cls("options-flag")&&(isFlag("options-flag")||!t.name)&&panel("options")
+    );
     if(npcMain||npcRow||(cls("inventorysubflag")&&isFlag("inventorysubflag")&&panel("subitem"))||
        (cls("options-flag")&&isFlag("options-flag")&&panel("options"))||
        (cls("details-flag")&&isFlag("details-flag")&&(panel("details")||panel("wrapper")))){
@@ -132,6 +138,9 @@ function control(identity,edit,mode,expected,deadline){
    // A hidden mirror must not prevent opening the unique editable panel.
    const targets=matching.length?matching:eligibleTargets;
    const paths=targets.map(e=>({e,flags:matchingFlags(e).filter(t=>actualMode!=="npc"||scalar?t.name==="attr_npc_options-flag"||actualMode!=="npc":(["options-flag","sheet-options-flag","npc_options-flag","sheet-npc_options-flag"].some(c=>t.classList.contains(c))))})).filter(x=>x.flags.length);
+   // Do not click several alternative row gears or infer which duplicate
+   // target is authoritative. One closed, structurally scoped gear only.
+   if(actualMode==="npc"&&!scalar&&paths.some(x=>x.flags.filter(t=>!t.checked).length>1))return fail("presentation_control_ambiguous");
    if(paths.length===1){
     for(const t of paths[0].flags)if(!t.checked){
      if(actualMode==="npc"&&!visible(t))return fail("npc_presentation_toggle_hidden");
