@@ -156,11 +156,11 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
   const q=c.createSpec;if(!validSpec(q)||c.expiresAt<=clock())return error(c,"npc_create_invalid");
   let started=false,completed=false,attempted=false;
   try{
-   const session=await policy.prepareCreation(q,c.expiresAt);if(!session)return error(c,"npc_create_scope_blocked");
+   const session=await policy.prepareCreation(q,c.expiresAt);if(!session)return error(c,"npc_create_scope_blocked:"+(policy.scopeReason?.()??"policy_unavailable"));
    const before=session.preview,prior=allIds(before),matches=direct(before,q).filter(x=>norm(x.name)===norm(q.name));
    if(matches.length)return error(c,matches.length===1?"npc_create_name_exists":"npc_create_name_ambiguous");
-   if(!await policy.beginCreation(session,c.requestId,c.target))return error(c,"npc_create_scope_blocked");started=true;
-   const guard=async()=>{if(clock()>=c.expiresAt)throw Error("deadline");const p=await policy.creationSnapshot(session);if(!p)throw Error("scope_changed");return p};
+   if(!await policy.beginCreation(session,c.requestId,c.target))return error(c,"npc_create_scope_blocked:"+(policy.scopeReason?.()??"policy_unavailable"));started=true;
+   const guard=async()=>{if(clock()>=c.expiresAt)throw Error("deadline");const p=await policy.creationSnapshot(session);if(!p)throw Error(policy.scopeReason?.()??"scope_changed");return p};
    const arg={nonce:c.requestId,rootId:session.rootId,parentFolderId:q.parentFolderId,kind:q.kind,name:q.name,deadline:c.expiresAt};
    const findNew=async()=>{const p=await guard(),found=direct(p,q).filter(x=>!prior.has(x.id));if(found.length>1)throw Error("multiple_new_entries");return found[0]??null};
    const assertNew=async id=>{const e=await findNew();if(!e||e.id!==id)throw Error("new_entry_changed");return e};

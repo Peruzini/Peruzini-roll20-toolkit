@@ -73,19 +73,28 @@ function validPreview(p){
 function validGrant(g){return g?.version===1&&id(g.grantId)&&g.campaignId===CAMPAIGN&&id(g.rootId)&&Number.isSafeInteger(g.approvedAt);}
 function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomUUID(),probe=null,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  const store=chromeApi.storage.local,session=chromeApi.storage.session,PAGE_RECEIPT="peruziniNpcTreeReceipt11G3";
- let epoch=0;
+ let epoch=0,lastScopeReason="unclassified";
+ const scopeFail=reason=>{lastScopeReason=reason;return null};
+ const scopeReason=()=>lastScopeReason;
  const get=async()=>{const g=(await store.get(KEY))[KEY];return validGrant(g)?g:null};
  const access=async()=>await enabled()&&await chromeApi.permissions.contains({origins:["https://app.roll20.net/*"],permissions:["debugger"]});
  async function scan(action=null){try{
-  if(!await access())return null;
+  if(!await enabled())return scopeFail("read_disabled");
+  if(!await chromeApi.permissions.contains({origins:["https://app.roll20.net/*"],permissions:["debugger"]}))return scopeFail("permission_missing");
   const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>{try{const u=new URL(t.url);return u.origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(u.pathname)}catch{return false}});
-  if(tabs.length!==1||!tabs[0].active)return null;
+  if(tabs.length!==1)return scopeFail(tabs.length?"multiple_editors":"editor_missing");
+  if(!tabs[0].active)return scopeFail("editor_tab_inactive");
   const t=tabs[0],context={tabId:t.id,windowId:t.windowId,url:t.url};
   const r=probe?await probe(t,action):await chromeApi.scripting.executeScript({target:{tabId:t.id,frameIds:[0]},world:"MAIN",func:inspectRoot,args:[action]});
   const p=r.length===1&&r[0].frameId===0?r[0].result:null,live=await chromeApi.tabs.get(t.id);
-  if(!(action?p?.state==="folder_expanded"&&p.rootId===action.rootId&&p.folderId===action.expandId:validPreview(p))||!live.active||live.id!==t.id||live.windowId!==t.windowId||live.url!==t.url||!await access())return null;
+  if(!(action?p?.state==="folder_expanded"&&p.rootId===action.rootId&&p.folderId===action.expandId:validPreview(p))){
+   const allowed=["campaign_mismatch","journal_not_visible","root_not_unique","root_unverified","folder_schema","expand_control_unverified","dialog_open","expand_obstructed","root_scan_failed"];
+   return scopeFail(allowed.includes(p?.reason)?p.reason:"preview_invalid");
+  }
+  if(!live.active||live.id!==t.id||live.windowId!==t.windowId||live.url!==t.url)return scopeFail("editor_context_changed");
+  if(!await access())return scopeFail("access_changed");
   return {p,context};
- }catch{return null}}
+ }catch{return scopeFail("scan_exception")}}
  const same=(a,b)=>!!a&&!!b&&a.grantId===b.grantId&&a.rootId===b.rootId&&a.campaignId===b.campaignId&&a.approvedAt===b.approvedAt;
  const revoke=async()=>{epoch++;await store.remove(KEY);await session.remove(PAGE_RECEIPT);return {state:"npc_folder_revoked"}};
  const approve=async()=>{
@@ -99,16 +108,16 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  async function expandTree(g,deadline,targetId=null){
   let s=await scan();const attempted=new Set();
   for(let n=0;n<100&&s&&clock()<deadline;n++){
-   if(s.p.rootId!==g.rootId||!same(g,await get()))return null;
+   if(s.p.rootId!==g.rootId)return scopeFail("root_changed");if(!same(g,await get()))return scopeFail("grant_changed");
    if(targetId&&s.p.members.some(m=>m.characterId===targetId))return s;
    const collapsed=s.p.collapsed??[];if(!collapsed.length)return s;
-   const expandId=collapsed.find(x=>!attempted.has(x));if(!expandId)return null;
+   const expandId=collapsed.find(x=>!attempted.has(x));if(!expandId)return scopeFail("expansion_stalled");
    attempted.add(expandId);if(!await scan({rootId:g.rootId,expandId}))return null;
    s=await scan();
-   for(let poll=0;poll<4&&s?.p.collapsed?.includes(expandId)&&clock()<deadline;poll++){await sleep(150);if(!same(g,await get()))return null;s=await scan();}
-   if(!s||s.p.collapsed?.includes(expandId))return null;
+   for(let poll=0;poll<4&&s?.p.collapsed?.includes(expandId)&&clock()<deadline;poll++){await sleep(150);if(!same(g,await get()))return scopeFail("grant_changed");s=await scan();}
+   if(!s)return null;if(s.p.collapsed?.includes(expandId))return scopeFail("expansion_stalled");
   }
-  return null;
+  return s?scopeFail(clock()>=deadline?"deadline_expired":"expansion_limit"):null;
  }
  async function resolve(target,deadline,expand=false){
   const g=await get();if(!g||target?.campaignId!==g.campaignId||!id(target.characterId)||!Number.isSafeInteger(deadline)||deadline<=clock())return null;
@@ -124,14 +133,17 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  const recoveryScope=async f=>{const s=await scan();return !!s&&s.p.rootId===f?.rootId&&s.p.campaignId===f?.target?.campaignId};
  const pageDigest=async d=>{const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical(d))))),b=>b.toString(16).padStart(2,"0")).join("")};
  const page=async(query,deadline,expand=true)=>{
-  if(!validQuery(query)||await flight())return null;const g=await get();if(!g||clock()>=deadline)return null;
-  const s=expand?await expandTree(g,deadline):await scan();if(!s||s.p.rootId!==g.rootId||!same(g,await get())||s.p.collapsed?.length||!Array.isArray(s.p.folders)||clock()>=deadline)return null;
+  lastScopeReason="unclassified";
+  if(!validQuery(query))return scopeFail("query_invalid");if(await flight())return scopeFail("npc_recovery_pending");
+  const g=await get();if(!g)return scopeFail("grant_missing");if(clock()>=deadline)return scopeFail("deadline_expired");
+  const s=expand?await expandTree(g,deadline):await scan();if(!s)return null;
+  if(s.p.rootId!==g.rootId)return scopeFail("root_changed");if(!same(g,await get()))return scopeFail("grant_changed");if(s.p.collapsed?.length||!Array.isArray(s.p.folders))return scopeFail("tree_incomplete");if(clock()>=deadline)return scopeFail("deadline_expired");
   const entries=[...s.p.folders.map(x=>({kind:"folder",id:x.folderId,name:x.folderName,parentFolderId:x.parentFolderId})),...s.p.members.map(x=>({kind:"character",id:x.characterId,name:x.characterName,parentFolderId:x.folderId}))].sort((a,b)=>a.kind.localeCompare(b.kind)||a.id.localeCompare(b.id));
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(entries)))),b=>b.toString(16).padStart(2,"0")).join("");
-  if(query.snapshot&&query.snapshot!==digest||query.offset>entries.length||!same(g,await get())||await flight())return null;
+  if(query.snapshot&&query.snapshot!==digest)return scopeFail("snapshot_changed");if(query.offset>entries.length)return scopeFail("offset_invalid");if(!same(g,await get()))return scopeFail("grant_changed");if(await flight())return scopeFail("npc_recovery_pending");
   const observedAt=clock(),data={campaignId:CAMPAIGN,rootId:g.rootId,folderName:FOLDER,snapshot:digest,offset:query.offset,limit:query.limit,total:entries.length,entries:entries.slice(query.offset,query.offset+query.limit),observedAt,expiresAt:observedAt+120000};
   await session.set({[PAGE_RECEIPT]:{grant:g,digest:await pageDigest(data),expiresAt:data.expiresAt}});
-  if(!same(g,await get())||await flight()||!await access())return null;
+  if(!same(g,await get()))return scopeFail("grant_changed");if(await flight())return scopeFail("npc_recovery_pending");if(!await access())return scopeFail("access_changed");
   return data;
  };
  // A page is a point-in-time snapshot, not a second Journal traversal.
@@ -145,12 +157,13 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
   return digest===receipt.digest&&same(receipt.grant,await get())&&clock()<receipt.expiresAt&&await access();
  };
  const prepareCreation=async(q,deadline)=>{
-  if(await flight()||clock()>=deadline)return null;const g=await get();if(!g)return null;
-  const s=await expandTree(g,deadline);if(!s||s.p.collapsed.length||!s.p.folders.some(f=>f.folderId===q.parentFolderId)||!same(g,await get()))return null;
+  lastScopeReason="unclassified";
+  if(await flight())return scopeFail("npc_recovery_pending");if(clock()>=deadline)return scopeFail("deadline_expired");const g=await get();if(!g)return scopeFail("grant_missing");
+  const s=await expandTree(g,deadline);if(!s)return null;if(s.p.collapsed.length)return scopeFail("tree_incomplete");if(!s.p.folders.some(f=>f.folderId===q.parentFolderId))return scopeFail("parent_outside_scope");if(!same(g,await get()))return scopeFail("grant_changed");
   return {grant:g,rootId:g.rootId,parentFolderId:q.parentFolderId,context:s.context,deadline,preview:s.p};
  };
- const creationSnapshot=async a=>{if(clock()>=a.deadline||!same(a.grant,await get()))return null;const s=await scan();return s&&s.p.rootId===a.rootId&&JSON.stringify(s.context)===JSON.stringify(a.context)&&s.p.folders.some(f=>f.folderId===a.parentFolderId)&&!s.p.collapsed.includes(a.parentFolderId)&&same(a.grant,await get())?s.p:null};
- const beginCreation=async(a,requestId,target)=>{if(await flight()||!await creationSnapshot(a))return false;await store.set({[FLIGHT]:{grantId:a.grant.grantId,requestId,target,rootId:a.rootId,kind:"journal_creation"}});return true};
+ const creationSnapshot=async a=>{if(clock()>=a.deadline)return scopeFail("deadline_expired");if(!same(a.grant,await get()))return scopeFail("grant_changed");const s=await scan();if(!s)return null;if(s.p.rootId!==a.rootId)return scopeFail("root_changed");if(JSON.stringify(s.context)!==JSON.stringify(a.context))return scopeFail("editor_context_changed");if(!s.p.folders.some(f=>f.folderId===a.parentFolderId))return scopeFail("parent_outside_scope");if(s.p.collapsed.includes(a.parentFolderId))return scopeFail("parent_collapsed");if(!same(a.grant,await get()))return scopeFail("grant_changed");return s.p};
+ const beginCreation=async(a,requestId,target)=>{if(await flight()){scopeFail("npc_recovery_pending");return false;}if(!await creationSnapshot(a))return false;await store.set({[FLIGHT]:{grantId:a.grant.grantId,requestId,target,rootId:a.rootId,kind:"journal_creation"}});return true};
  const groupFlight=async()=>(await store.get(GROUP))[GROUP]??null;
  const prepareGroup=async(requestId,deadline)=>{
   if(await flight()||await groupFlight()||clock()>=deadline)return null;const g=await get();if(!g)return null;
@@ -167,7 +180,7 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  const diagnosticContext=async()=>{const g=await get();if(!g)return null;const s=await scan();return s&&s.p.rootId===g.rootId&&same(g,await get())?{grant:g,rootId:g.rootId,context:s.context}:null};
  const diagnosticCurrent=async a=>!!a&&same(a.grant,await get())&&await access();
  const status=async()=>{const g=await get();return {state:g?"npc_folder_approved":"npc_folder_idle",folderName:FOLDER,...(g?{campaignId:g.campaignId,rootId:g.rootId,approvedAt:g.approvedAt}:{})}};
- return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation,groupFlight,prepareGroup,groupCurrent,beginGroup,checkpointGroup,clearGroup,diagnosticContext,diagnosticCurrent};
+ return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation,groupFlight,prepareGroup,groupCurrent,beginGroup,checkpointGroup,clearGroup,diagnosticContext,diagnosticCurrent,scopeReason};
 }
 function validQuery(q){return !!q&&Object.keys(q).length===3&&Number.isSafeInteger(q.offset)&&q.offset>=0&&q.offset<=2000&&Number.isSafeInteger(q.limit)&&q.limit>=1&&q.limit<=100&&(q.snapshot===null||typeof q.snapshot==="string"&&/^[a-f0-9]{64}$/.test(q.snapshot));}
 const api={inspectRoot,validPreview,validGrant,validQuery,createPolicy,KEY,FLIGHT,GROUP};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcFolderPolicy=api;

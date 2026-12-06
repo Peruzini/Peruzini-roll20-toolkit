@@ -62,3 +62,15 @@ test("11F group lock survives worker restart, tracks progress and can be recover
 test("11G3 serialized tree page with reordered keys remains valid; altered fields or ordering fail closed",async()=>{const f=fixture(),p=f.make();await p.approve();const a=await p.page({offset:0,limit:100,snapshot:null},2000);assert.ok(a);const reordered=JSON.parse(JSON.stringify(a,(_k,v)=>v&&typeof v==="object"&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b))):v));assert.notEqual(JSON.stringify(reordered.entries),JSON.stringify(a.entries));assert.equal(await p.verifyPage(reordered),true);for(const bad of [{...reordered,entries:reordered.entries.map((e,i)=>i===0?{...e,name:"Alterado"}:e)},{...reordered,entries:[...reordered.entries].reverse()},{...reordered,entries:reordered.entries.map((e,i)=>i===0?{...e,extra:true}:e)},{...reordered,campaignId:"other"},{...reordered,expiresAt:reordered.expiresAt+1}])assert.equal(await p.verifyPage(bad),false);await p.revoke();assert.equal(await p.verifyPage(reordered),false);});
 
 test("11G3 inventory submission never scans Journal twice, including restart and changed tree; next read validates scope",async()=>{const f=fixture(),p=f.make();await p.approve();const a=await p.page({offset:0,limit:100,snapshot:null},2000);assert.ok(a);const n=f.probes();assert.equal(await p.verifyPage(a),true);assert.equal(await f.make().verifyPage(a),true);f.replaceRoot();assert.equal(await p.verifyPage(a),true);assert.equal(f.probes(),n);assert.equal(await p.page({offset:0,limit:100,snapshot:null},2000),null);await p.revoke();assert.equal(await p.verifyPage(a),false);});
+
+test("11G4I separates controller legacy batch, durable NPC recovery, expired command and policy denial without scanning twice",async()=>{
+ const f=fixture(),policy=f.make(),ctl=createController({chromeApi:f.chromeApi,enabled:async()=>true,writer:{clear:async()=>{}},manualExecute:async()=>{},folderPolicy:policy,clock:f.now,createEntry:async()=>{throw Error("unexpected creation")}});
+ const q={version:"r20-bridge-1",type:"read_npc_folder_tree",requestId:"req",target:{campaignId,characterId:"npc-folder-tree"},expiresAt:2000,treeQuery:{offset:0,limit:100,snapshot:null}};
+ // Use actual command type defined by the controller.
+ const c={...q,type:"create_npc_journal_entry",target:{campaignId,characterId:"npc-journal-create"}};
+ assert.equal((await ctl.execute({...c,expiresAt:999})).error,"npc_create_scope_blocked:deadline_expired");
+ f.session.peruziniJournalBatch10C={expiresAt:999};assert.equal((await ctl.execute(c)).error,"npc_create_scope_blocked:legacy_batch_expired");delete f.session.peruziniJournalBatch10C;
+ f.local[FLIGHT]={requestId:"prior"};assert.equal((await ctl.execute(c)).error,"npc_create_scope_blocked:npc_recovery_pending");delete f.local[FLIGHT];
+ const spec={parentFolderId:"mission-a"};assert.equal(await policy.prepareCreation(spec,2000),null);assert.equal(policy.scopeReason(),"grant_missing");
+ await policy.approve();f.setInactive();assert.equal(await policy.prepareCreation(spec,2000),null);assert.equal(policy.scopeReason(),"editor_tab_inactive");
+});

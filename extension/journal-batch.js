@@ -20,6 +20,21 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
  let busy=false,epoch=0,active=null,groupRunning=false;
  const get=async k=>(await store.get(k))[k];
  const flight=async()=>await get(INFLIGHT)||await folderPolicy?.flight()||(!groupRunning?await folderPolicy?.groupFlight?.():null);
+ // Preserve exactly the existing gate semantics, but distinguish each cause.
+ const npcGate=async(c,target,creation=false)=>{
+  if(c.version!=="r20-bridge-1")return "protocol_version";
+  if(c.target?.campaignId!==scope.CAMPAIGN)return "campaign_mismatch";
+  if(c.target?.characterId!==target)return "target_mismatch";
+  if(!Number.isSafeInteger(c.expiresAt))return "deadline_invalid";
+  if(c.expiresAt<=clock())return "deadline_expired";
+  const legacy=await get(KEY);
+  if(legacy)return Number.isSafeInteger(legacy.expiresAt)&&legacy.expiresAt<=clock()?"legacy_batch_expired":"legacy_batch_present";
+  if(await get(INFLIGHT))return "legacy_recovery_pending";
+  if(await folderPolicy?.flight())return "npc_recovery_pending";
+  if(!groupRunning&&await folderPolicy?.groupFlight?.())return "group_recovery_pending";
+  if(creation&&!createEntry)return "creation_handler_missing";
+  return null;
+ };
  const block=(c,reason)=>({version:c.version,requestId:c.requestId,target:c.target,status:"error",data:null,error:reason});
  // Preserve only known, machine-generated error formats; never echo text,
  // field values, arbitrary exception messages or full mutation payloads.
@@ -89,12 +104,12 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
   try{
    if(groupSession&&!await folderPolicy?.groupCurrent(groupSession))return block(c,"npc_group_scope_blocked");
    if(c?.type==="create_npc_journal_entry"){
-    if(c.version!=="r20-bridge-1"||c.target?.campaignId!==scope.CAMPAIGN||c.target?.characterId!=="npc-journal-create"||!Number.isSafeInteger(c.expiresAt)||c.expiresAt<=clock()||await get(KEY)||await flight()||!createEntry)return block(c,"npc_create_scope_blocked");
+    const gate=await npcGate(c,"npc-journal-create",true);if(gate)return block(c,"npc_create_scope_blocked:"+gate);
     await writer.clear();return await createEntry(c);
    }
    if(c?.type==="read_npc_folder_tree"){
-    if(c.version!=="r20-bridge-1"||!Number.isSafeInteger(c.expiresAt)||c.expiresAt<=clock()||c.target?.campaignId!==scope.CAMPAIGN||c.target?.characterId!=="npc-folder-tree"||await get(KEY)||await flight())return block(c,"npc_tree_not_authorized");
-    const data=await folderPolicy?.page(c.treeQuery,c.expiresAt);if(!data)return block(c,"npc_tree_unavailable");
+    const gate=await npcGate(c,"npc-folder-tree");if(gate)return block(c,"npc_tree_not_authorized:"+gate);
+    const data=await folderPolicy?.page(c.treeQuery,c.expiresAt);if(!data)return block(c,"npc_tree_unavailable:"+(folderPolicy?.scopeReason?.()??"policy_unavailable"));
     return {version:c.version,requestId:c.requestId,target:c.target,status:"ok",data,error:null};
    }
    if(router.selectRoute(c)==="npc_inventory"){
