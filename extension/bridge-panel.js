@@ -1,0 +1,70 @@
+"use strict";
+(()=>{
+ const $=id=>document.getElementById(id);
+ const status=$("bridgeStatus"),code=$("bridgeCode"),pair=$("bridgePair"),refresh=$("bridgeRefresh"),disconnect=$("bridgeDisconnect");
+ const origin=globalThis.PeruziniBridgeOrigin;
+ const labels={write_enabled:"Edição geral habilitada nesta ficha durante a sessão.",write_cancelled:"Autorização de escrita removida.",write_blocked:"Controle indisponível ou não inequívoco.",read_enabled:"Leitura remota habilitada.",read_disabled:"Leitura remota desabilitada.",unpaired:"Sem pareamento.",paired:"Pareado.",connected:"Conectado — heartbeat confirmado.",offline:"Sem comunicação; credencial preservada.",expired:"Credencial expirada. Gere novo código.",authentication_required:"Sessão ou credencial rejeitada. Abra o Site privado e autentique-se; confira a revogação.",permission_required:"Autorize somente o Site privado.",invalid_code:"Código inválido.",error:"Não foi possível concluir a operação."};
+ function render(result){status.textContent=(labels[result?.state]||"Resposta indisponível.")+(result?.httpStatus?" (HTTP "+result.httpStatus+")":"")+(result?.characterName?" Ficha: "+result.characterName:"")+(result?.reason?" ("+result.reason+")":"")+(result?.consumer?" | Fila: "+result.consumer.state+(result.consumer.httpStatus?" HTTP "+result.consumer.httpStatus:""):"")+(result?.legacyDiagnostic?" | Legacy: campo "+(result.legacyDiagnostic.index+1)+"; "+result.legacyDiagnostic.reason+"; pontos acessíveis "+result.legacyDiagnostic.accessibleSamples+"; sobreposição "+(result.legacyDiagnostic.hits.join(", ")||"nenhuma"):"");}
+ async function run(fn){for(const b of [pair,refresh,disconnect])b.disabled=true;try{render(await fn());}catch{render({state:"error"});}finally{for(const b of [pair,refresh,disconnect])b.disabled=false;}}
+ pair.addEventListener("click",()=>run(async()=>{
+  const value=code.value.trim();code.value="";
+  if(!/^[0-9a-f]{64}$/.test(value))return {state:"invalid_code"};
+  const granted=await chrome.permissions.request({origins:[origin+"/*"]});
+  if(!granted)return {state:"permission_required"};
+  return chrome.runtime.sendMessage({action:"bridge_pair",code:value});
+ }));
+ refresh.addEventListener("click",()=>run(()=>chrome.runtime.sendMessage({action:"bridge_status"})));
+ disconnect.addEventListener("click",()=>run(()=>chrome.runtime.sendMessage({action:"bridge_disconnect"})));
+ $("bridgeReadEnable").addEventListener("click",()=>run(async()=>{
+  if(!await chrome.permissions.request({origins:["https://app.roll20.net/*"]}))return {state:"permission_required"};
+  return chrome.runtime.sendMessage({action:"bridge_read_enable"});
+ }));
+ $("bridgeReadDisable").addEventListener("click",()=>run(()=>chrome.runtime.sendMessage({action:"bridge_read_disable"})));
+ $("bridgeWriteArm").addEventListener("click",()=>run(()=>chrome.runtime.sendMessage({action:"bridge_write_arm"})));
+ $("bridgeWriteCancel").addEventListener("click",()=>run(()=>chrome.runtime.sendMessage({action:"bridge_write_cancel"})));
+ const journal=$("bridgeJournalPreview"),journalOutput=$("bridgeJournalOutput"),list=$("bridgeJournalList"),approve=$("bridgeJournalApprove"),adopt=$("bridgeJournalAdopt"),cancel=$("bridgeJournalCancel"),recover=$("bridgeJournalRecover"),batchStatus=$("bridgeJournalStatus");let members=[],boxes=new Map(),journalBusy=false;
+ const selectedMembers=()=>members.filter(m=>boxes.get(m.characterId)?.checked===true);
+ const updateSelection=()=>{const n=selectedMembers().length;approve.textContent="Autorizar lote selecionado ("+n+"/12)";approve.disabled=journalBusy||n===0||n>12;if(adopt)adopt.disabled=journalBusy||n!==1;};
+ const setJournalBusy=v=>{journalBusy=v;journal.disabled=v;for(const b of boxes.values())b.disabled=v;updateSelection();};
+ const show=p=>{journalOutput.textContent=p?.state==="journal_adopt_approved"?"Conferência da ficha aberta autorizada (somente leitura; fechar, reabrir e fechar).":p?.state==="journal_approved"?"Lote autorizado: "+p.count+" fichas até "+new Date(p.expiresAt).toLocaleTimeString():String(p?.state||"indisponível")+(p?.reason?" — "+p.reason:"");if(p?.diagnostic)journalOutput.textContent+="\nDiagnóstico da última navegação: "+JSON.stringify(p.diagnostic,null,2)};
+ if(journal&&list&&approve&&cancel&&recover&&batchStatus){
+  journal.addEventListener("click",async()=>{
+   if(journalBusy)return;members=[];boxes.clear();list.replaceChildren();setJournalBusy(true);
+   try{
+    const p=await chrome.runtime.sendMessage({action:"bridge_journal_preview"});
+    if(p?.state!=="journal_preview"){show(p);return}
+    members=p.members;
+    for(const m of members){
+     const label=document.createElement("label"),box=document.createElement("input");
+     label.className="journal-choice";box.type="checkbox";box.value=m.characterId;box.checked=false;box.disabled=journalBusy;
+     box.addEventListener("change",updateSelection);boxes.set(m.characterId,box);
+     label.append(box,document.createTextNode(" "+m.characterName));list.append(label);
+    }
+    journalOutput.textContent=p.folderName+" → "+p.missionFolderName+" — "+members.length+" fichas elegíveis"+(!members.length&&p.diagnostics?"\nDiagnóstico: "+JSON.stringify(p.diagnostics):"");
+   }catch{members=[];boxes.clear();list.replaceChildren();show({state:"error"})}
+   finally{setJournalBusy(false)}
+  });
+  approve.addEventListener("click",async()=>{
+   if(journalBusy)return;
+   const selected=selectedMembers(),n=selected.length;
+   if(n===0||n>12){show({state:"journal_blocked",reason:n===0?"Nenhuma ficha marcada":"Foram marcadas "+n+" fichas; limite de 12"});updateSelection();return}
+   setJournalBusy(true);
+   try{show(await chrome.runtime.sendMessage({action:"bridge_journal_approve",selected}))}
+   catch{show({state:"error"})}
+   finally{setJournalBusy(false)}
+  });
+  if(adopt)adopt.addEventListener("click",async()=>{
+   const selected=selectedMembers();
+   if(journalBusy||selected.length!==1)return;
+   setJournalBusy(true);
+   try{show(await chrome.runtime.sendMessage({action:"bridge_journal_approve",selected,adoptOpen:true}))}
+   catch{show({state:"error"})}finally{setJournalBusy(false)}
+  });
+  updateSelection();
+  cancel.addEventListener("click",async()=>{try{show(await chrome.runtime.sendMessage({action:"bridge_journal_cancel"}))}catch{show({state:"error"})}});
+  batchStatus.addEventListener("click",async()=>{try{show(await chrome.runtime.sendMessage({action:"bridge_journal_status"}))}catch{show({state:"error"})}});
+  recover.addEventListener("click",async()=>{if(!confirm("Conferiu o resultado anterior e fechou as fichas? Isto apenas remove o bloqueio local; não repete a operação."))return;try{show(await chrome.runtime.sendMessage({action:"bridge_journal_recover"}))}catch{show({state:"error"})}});
+ }
+ $("bridgeSite").addEventListener("click",()=>chrome.tabs.create({url:origin+"/"}));
+ run(()=>chrome.runtime.sendMessage({action:"bridge_status"}));
+})();

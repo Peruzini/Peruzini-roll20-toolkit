@@ -1,0 +1,13 @@
+const test=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
+const {createSession,validEditor}=require("../extension/panel-session.js");
+const tab={id:42,windowId:7,url:"https://app.roll20.net/editor/?viewas="};
+test("only exact Roll20 editor origin/path accepted",()=>{assert.equal(validEditor(tab.url),true);for(const u of ["https://app.roll20.net/editorial","https://evil.example/editor/","http://app.roll20.net/editor/","https://app.roll20.net.evil.example/editor/","https://app.roll20.net/","bad"])assert.equal(validEditor(u),false);});
+test("session binds to exact tab and window",()=>{const s=createSession(),t=s.bind(tab);assert.equal(s.assert(t,tab),true);assert.throws(()=>s.assert(t,{...tab,id:43}));assert.throws(()=>s.assert(t,{...tab,windowId:8}));});
+test("URL change invalidates ticket",()=>{const s=createSession(),t=s.bind(tab);assert.throws(()=>s.assert(t,{...tab,url:"https://app.roll20.net/editor/?viewas=other"}));});
+test("explicit invalidate clears ticket",()=>{const s=createSession(),t=s.bind(tab);s.invalidate();assert.equal(s.current(),null);assert.throws(()=>s.assert(t,tab));});
+test("rebinding invalidates prior ticket",()=>{const s=createSession(),t=s.bind(tab);const next=s.bind(tab);assert.throws(()=>s.assert(t,tab));assert.equal(s.assert(next,tab),true);});
+test("unavailable permission or wrong origin fails closed",()=>{const s=createSession();assert.throws(()=>s.bind({...tab,url:undefined}));assert.throws(()=>s.bind({...tab,url:"https://example.com/editor/"}));});
+const read=n=>fs.readFileSync(path.join(__dirname,"../extension",n),"utf8");
+test("manifest exposes side panel, not popup or broad host permission",()=>{const m=JSON.parse(read("manifest.json"));assert.equal(m.side_panel.default_path,"sidepanel.html");assert.equal(m.background.service_worker,"service-worker.js");assert.equal(m.action.default_popup,undefined);assert.deepEqual([...m.permissions].sort(),["activeTab","scripting","sidePanel"].sort());assert.equal(m.host_permissions,undefined);});
+test("panel exposes only the disabled-until-ready single-field pilot; retired popup has no writer",()=>{const html=read("sidepanel.html"),js=read("sidepanel.js"),legacy=read("popup.html");assert.match(html,/<button id="pilotApply" disabled>/);assert.doesNotMatch(html,/id="writeWeights"/);assert.doesNotMatch(js,/applyWeightBatch|writeWeights/);assert.match(js,/pilotReady!==op/);assert.doesNotMatch(legacy,/src="writer\.js"|id="writeWeights"/);});
+test("panel references existing local scripts",()=>{for(const m of read("sidepanel.html").matchAll(/<script src="([^"]+)"/g))assert.ok(fs.existsSync(path.join(__dirname,"../extension",m[1])));});

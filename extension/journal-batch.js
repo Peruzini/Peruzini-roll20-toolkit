@@ -1,0 +1,134 @@
+(function(root){"use strict";
+const scope=typeof module!=="undefined"&&module.exports?require("./journal-scope.js"):root.PeruziniJournalScope;
+const KEY="peruziniJournalBatch10C",INFLIGHT="peruziniJournalBatchFlight10C",DIAG="peruziniJournalDiagnostic10D10";
+const groups=new Set(["npctrait","npcaction","npcbonusaction","npcreaction","npcaction-l","npcaction-m"]);
+const scalars=new Set(["npc_type","npc_challenge","npc_xp","npc_languages","npc_senses","npc_vulnerabilities","npc_resistances","npc_immunities","npc_condition_immunities","npc_ac","npc_actype","npc_speed","hp","hp_max","npc_hpformula","npc_legendary_actions",...["strength","dexterity","constitution","intelligence","wisdom","charisma"].map(x=>x+"_base"),...["str","dex","con","int","wis","cha"].map(x=>"npc_"+x+"_save_base"),...["acrobatics","animal_handling","arcana","athletics","deception","history","insight","intimidation","investigation","medicine","nature","perception","performance","persuasion","religion","sleight_of_hand","stealth","survival"].map(x=>"npc_"+x+"_base")]);
+const rowFields=new Set(["name","description","attack_flag","attack_type","attack_range","attack_tohit","attack_target","attack_damage","attack_damagetype","attack_damage2","attack_damagetype2"]);
+function allowed(c){
+ if(c?.type==="read_open_sheet")return !c.selection||["npcProfile","npcCombat","npcAbilities","npcSkills","npcSaves","npcSpellcasting"].includes(c.selection.section)||groups.has(c.selection.section);
+ if(c?.type==="edit_sheet_fields")return Array.isArray(c.edits)&&c.edits.length>0&&c.edits.every(e=>e.section===null&&e.rowId===null?scalars.has(e.field):groups.has(e.section)&&rowFields.has(e.field)&&typeof e.rowId==="string");
+ if(c?.type==="create_sheet_rows")return Array.isArray(c.rows)&&c.rows.length>0&&c.rows.every(r=>groups.has(r.section)&&r.fields&&Object.keys(r.fields).every(k=>rowFields.has(k)));
+ // No standalone row creation/removal in automatic mode: creation through
+ // the existing batch writer with anchors, duplicate check and readback.
+ return false;
+}
+function createController({chromeApi,enabled,writer,manualExecute,navigatorFactory,inventory=()=>scope.preview({chromeApi,enabled}),clock=Date.now,nonce=()=>crypto.randomUUID()}){
+ const store=chromeApi.storage.session;
+ let busy=false,epoch=0,active=null;
+ const get=async k=>(await store.get(k))[k];
+ const block=(c,reason)=>({version:c.version,requestId:c.requestId,target:c.target,status:"error",data:null,error:reason});
+ // Preserve only known, machine-generated error formats; never echo text,
+ // field values, arbitrary exception messages or full mutation payloads.
+ const writerReason=value=>{
+  if(typeof value!=="string"||value.length>145)return null;
+  const safe=/^(?:(?:preflight(?:\[\d{1,2}\])?|precondition:[a-z_]{1,40}|write_uncertain_read_before_retry:[a-z_]{1,40}):)?[a-z_]{1,64}(?::[a-z][a-z0-9_]{0,63})?$/;
+  if(!safe.test(value))return null;
+  return value;
+ };
+ const current=async g=>{const live=await get(KEY);return !!g&&live?.grantId===g.grantId&&JSON.stringify(live)===JSON.stringify(g)&&clock()<g.expiresAt&&await enabled()};
+ const verify=async(g,t)=>{
+  if(!await current(g))return false;
+  const p=await inventory();const tab=await chromeApi.tabs.get(g.context.tabId);
+  return scope.permits(g,p,t,{tabId:tab.id,windowId:tab.windowId,url:tab.url},clock())&&tab.active&&await current(g);
+ };
+ const authorize=async t=>{
+  const g=await get(KEY),flight=await get(INFLIGHT);
+  if(!g&&!flight)return true;
+  return !!active&&!!g&&flight?.grantId===g.grantId&&active.grant.grantId===g.grantId&&t.campaignId===active.target.campaignId&&t.characterId===active.target.characterId&&await verify(g,t);
+ };
+ const cancel=async()=>{epoch++;await store.remove(KEY);await writer.clear();return {state:"journal_cancelled"}};
+ const approve=async(selected,adoptOpen=false)=>{
+  if(busy)return {state:"journal_blocked",reason:"busy"};
+  busy=true;const e=epoch;
+  try{
+   if(!await enabled()||!await chromeApi.permissions.contains({permissions:["debugger"]}))throw Error("permission_required");
+   if(!Array.isArray(selected)||!selected.length||selected.length>12||selected.some(x=>!x||typeof x.characterId!=="string"||typeof x.characterName!=="string"))throw Error("selection_invalid");
+   const p=await inventory();
+   if(!scope.validPreview(p)||selected.some(x=>!p.members.some(m=>m.characterId===x.characterId&&m.characterName===x.characterName)))throw Error("selection_changed");
+   const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>{try{const u=new URL(t.url);return u.origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(u.pathname)}catch{return false}});
+   if(tabs.length!==1||!tabs[0].active)throw Error("editor_not_active");
+   const t=tabs[0],g=scope.approve(p,selected.map(x=>x.characterId),{tabId:t.id,windowId:t.windowId,url:t.url},clock(),nonce());
+   if(adoptOpen!==false&&adoptOpen!==true)throw Error("selection_invalid");
+   if(adoptOpen&&selected.length!==1)throw Error("adopt_one_only");
+   // Normal batches still require no open dialogs. Adoption requires explicit
+   // local selection of precisely one already-open, matching native dialog.
+   const r=await chromeApi.scripting.executeScript({target:{tabId:t.id,frameIds:[0]},func:(expected)=>{
+    const dialogs=Array.from(document.querySelectorAll(".ui-dialog")).filter(d=>d.getClientRects().length&&getComputedStyle(d).visibility!=="hidden"&&getComputedStyle(d).display!=="none");
+    if(!expected)return dialogs.length===0;
+    if(dialogs.length!==1)return false;
+    const d=dialogs[0],markers=[d,...Array.from(d.querySelectorAll("[data-characterid],[data-character-id]")).filter(e=>e.closest(".ui-dialog")===d)];
+    const ids=markers.flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);
+    return ids.length>0&&ids.every(x=>x===expected);
+   },args:[adoptOpen?selected[0].characterId:""]});
+   if(r.length!==1||r[0].frameId!==0||r[0].result!==true)throw Error(adoptOpen?"adopt_dialog_unverified":"close_open_dialogs");
+   if(adoptOpen){g.adoptOpen=true;g.expiresAt=Math.min(g.expiresAt,clock()+5*60000);}
+   // A previous uncertain flight is not silently cleared; require explicit
+   // cancellation/recovery outside this candidate before new authorization.
+   if(await get(INFLIGHT))throw Error("recovery_required");
+   await writer.clear();if(e!==epoch)throw Error("cancelled");
+   await store.set({[KEY]:g});
+   if(e!==epoch){await store.remove(KEY);throw Error("cancelled")}
+   return {state:adoptOpen?"journal_adopt_approved":"journal_approved",count:g.members.length,expiresAt:g.expiresAt};
+  }catch(e){return {state:"journal_blocked",reason:/^[a-z_]{1,60}$/.test(e?.message||"")?e.message:"approval_failed"}}
+  finally{busy=false}
+ };
+ const authorizedInventory=async()=>{
+  const g=await get(KEY);if(!g||g.adoptOpen===true||await get(INFLIGHT)||!await current(g))return null;
+  const p=await inventory(),t=await chromeApi.tabs.get(g.context.tabId),ctx={tabId:t.id,windowId:t.windowId,url:t.url};
+  if(!t.active||!scope.validPreview(p)||!Array.isArray(g.members)||!g.members.length||g.members.length>12||!g.members.every(m=>scope.permits(g,p,{campaignId:g.campaignId,characterId:m.characterId},ctx,clock()))||!await current(g)||await get(INFLIGHT))return null;
+  return {campaignId:g.campaignId,folderName:p.folderName,missionFolderName:p.missionFolderName,members:g.members.map(m=>({characterId:m.characterId,characterName:m.characterName})),observedAt:clock(),expiresAt:g.expiresAt};
+ };
+ const verifyInventoryResult=async result=>{try{const data=await authorizedInventory(),d=result?.data;return !!data&&!!d&&data.campaignId===d.campaignId&&data.folderName===d.folderName&&data.missionFolderName===d.missionFolderName&&data.expiresAt===d.expiresAt&&JSON.stringify(data.members)===JSON.stringify(d.members)&&Number.isSafeInteger(d.observedAt)&&d.observedAt<=clock()&&d.expiresAt>clock()}catch{return false}};
+ const execute=async c=>{
+  if(busy)return block(c,"journal_busy");busy=true;
+  let managed=false;
+  try{
+   if(c?.type==="read_authorized_journal"){
+    if(c.version!=="r20-bridge-1"||!Number.isSafeInteger(c.expiresAt)||c.expiresAt<=clock()||c.target?.campaignId!==scope.CAMPAIGN||c.target?.characterId!=="journal-authorized")return block(c,"journal_inventory_command_invalid");
+    const data=await authorizedInventory();if(!data||clock()>=c.expiresAt)return block(c,"journal_inventory_not_authorized");
+    return {version:c.version,requestId:c.requestId,target:c.target,status:"ok",data,error:null};
+   }
+   const g=await get(KEY),previous=await get(INFLIGHT);
+   if(previous)return block(c,"journal_recovery_required");
+   if(!g)return await manualExecute(c);
+   managed=true;
+   if(!allowed(c)||g.adoptOpen===true&&c.type!=="read_open_sheet"||!await verify(g,c.target))return block(c,"journal_scope_or_command_blocked");
+   await store.set({[INFLIGHT]:{grantId:g.grantId,requestId:c.requestId,target:c.target}});
+   if(!await current(g))return block(c,"journal_grant_revoked");
+   active={grant:g,target:c.target};
+   const nav=navigatorFactory(current);let operationFailure=null;
+   const r=await nav.roundTrip(g,c.target,async guard=>{
+    await guard();if(!await authorize(c.target))throw Error("grant_revoked");
+    if(c.type!=="read_open_sheet"){
+     const a=await writer.arm();if(a?.state!=="write_enabled")throw Error("writer_arm_failed");
+     await guard();if(!await authorize(c.target))throw Error("grant_revoked");
+    }
+    const result=await manualExecute(c);
+    if(result?.status!=="ok"||result?.data?.outcome==="partial"){
+     const partialRow=result?.data?.outcome==="partial"&&Array.isArray(result.data.rows)?result.data.rows.find(r=>r?.status==="uncertain"||r?.status==="blocked"):null;
+     const partialReason=typeof partialRow?.error==="string"&&partialRow.error.length<=145&&/^(?:fill:fill_failed:(?:preflight\[\d{1,2}\]:[a-z_]{1,64}(?::[a-z][a-z0-9_]{0,63})?|write_uncertain_read_before_retry:[a-z_]{1,40}:[a-z_]{1,64}|write_session_missing|identity_changed|unclassified)|(?:preflight|recover_preflight|create|read_new_row|read_recovery_row|fill|verify):(?:deadline|read_failed|read_scope|session_or_deadline|anchor_unobserved|ambiguous_existing|blank_existing_row|create_failed|row_id_missing|new_row_unobserved|new_anchor_not_blank|new_field_unobserved|readback_mismatch|recovery_anchor_mismatch|recovery_value_mismatch|operation_failed))$/.test(partialRow.error)?partialRow.error:null;
+     const reason=writerReason(result?.error)??partialReason;
+     const diagnostic=writer.diagnostic?.();
+     operationFailure={type:c.type,status:result?.status==="ok"?"partial":"error",reason:reason??"writer_error_unclassified",...(partialReason&&Number.isSafeInteger(partialRow.index)&&partialRow.index>=0&&partialRow.index<3?{rowIndex:partialRow.index}:{}),...(diagnostic?{control:diagnostic}:{})};
+    }
+    await writer.clear();return result;
+   },c.expiresAt);
+   if(r?.diagnostic)await store.set({[DIAG]:{...r.diagnostic,...(operationFailure?{operationFailure}:{})}});
+   if(r?.state!=="verified"){await store.remove(KEY);const d=r?.diagnostic,safe=x=>typeof x==="string"&&/^[a-z_]{1,60}$/.test(x)?x:"unknown";const context=d?":"+safe(d.cycle)+":"+safe(d.phase)+":"+safe(d.step):"";return block(c,("journal_"+(r?.recoveryRequired?"execution_uncertain":"navigation_blocked")+context+":"+safe(r?.reason)+(operationFailure?":"+operationFailure.reason:"")).slice(0,200))}
+   await store.remove(INFLIGHT);
+   if(g.adoptOpen===true)await store.remove(KEY);
+   // Preserve the existing wire result. Normal commands verify their edited
+   // fields and close the owned dialog; only explicit diagnostics reopen.
+   return r.result;
+  }catch{if(managed)await store.remove(KEY);return block(c,managed?"journal_execution_uncertain":"manual_execution_failed")}
+  finally{active=null;if(managed)await writer.clear();busy=false}
+ };
+ const manualArm=async()=>{if(busy||await get(KEY)||await get(INFLIGHT))return {state:"write_blocked",reason:"journal_active_or_recovery"};busy=true;try{return await writer.arm()}finally{busy=false}};
+ const status=async()=>{const g=await get(KEY),f=await get(INFLIGHT);return {state:f?"journal_recovery_required":g&&clock()<g.expiresAt?"journal_approved":"journal_idle",count:g?.members?.length??0,expiresAt:g?.expiresAt??null,diagnostic:(await get(DIAG))??null}};
+ // Explicit recovery button only clears local lock after all dialogs are
+ // closed; no write retry or deletion. User must inspect prior outcome first.
+ const recover=async()=>{if(busy)return {state:"journal_blocked",reason:"busy"};busy=true;try{if(await get(KEY))return {state:"journal_blocked",reason:"cancel_first"};const flight=await get(INFLIGHT);if(!flight)return {state:"journal_idle"};const p=await inventory();if(!scope.validPreview(p))return {state:"journal_blocked",reason:"journal_unverified"};const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>{try{return new URL(t.url).origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(new URL(t.url).pathname)}catch{return false}});if(tabs.length!==1||!tabs[0].active)return {state:"journal_blocked",reason:"editor_not_active"};const r=await chromeApi.scripting.executeScript({target:{tabId:tabs[0].id,frameIds:[0]},func:()=>{const open=Array.from(document.querySelectorAll(".ui-dialog")).some(d=>d.getClientRects().length&&getComputedStyle(d).visibility!=="hidden"&&getComputedStyle(d).display!=="none");if(open)return false;delete globalThis.__peruziniJournalNavigator10B;return true}});if(r.length!==1||r[0].frameId!==0||r[0].result!==true)return {state:"journal_blocked",reason:"close_open_dialogs"};await writer.clear();await store.remove(INFLIGHT);return {state:"journal_idle"}}finally{busy=false}};
+ return {approve,cancel,execute,authorize,manualArm,status,recover,verifyInventoryResult};
+}
+const api={createController,allowed,KEY,INFLIGHT,DIAG};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniJournalBatch=api;
+})(globalThis);
