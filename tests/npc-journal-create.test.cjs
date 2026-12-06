@@ -32,3 +32,16 @@ test("11D creation uses fresh ID only and verifies NPC mode before successful cl
 test("11D folder creation supports explicit name dialog and freshly observed ID",async()=>{for(const folderDialog of [true,false]){const f=fixture({folderDialog}),r=await f.run({...cmd,createSpec:{...spec,kind:"folder",name:"Nova missão"}});assert.equal(r.status,"ok");assert.equal(r.data.kind,"folder");assert.equal(r.data.npcModeConfirmed,false);assert.equal(r.data.entryId,"new");assert.equal(f.flight(),false);}});
 test("11D missing grant or duplicate name never clicks or creates",async()=>{for(const opts of [{noGrant:true},{duplicate:true}]){const f=fixture(opts),r=await f.run(cmd);assert.equal(r.status,"error");assert.deepEqual(f.calls,[]);assert.equal(f.flight(),false);}});
 test("11D revocation, unknown creation control, multiple new IDs and unverified NPC mode never report success or retry",async()=>{for(const opts of [{revoke:true},{blockCreate:true},{multiple:true},{modeBlocked:true}]){const f=fixture(opts),r=await f.run(cmd);assert.equal(r.status,"error");assert.match(r.error,/^npc_create_uncertain:/);assert.equal(f.calls.filter(x=>x==="choose").length,1);assert.ok(!f.calls.includes("close"));assert.equal(f.flight(),true);}});
+
+test("11G4A native right-click uses verified parent coordinates and one press/release, not synthetic contextmenu",async()=>{
+ const {nativeAdapter}=require("../extension/npc-journal-create.js"),calls=[],ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"};
+ const chromeApi={tabs:{get:async()=>({...ctx,id:1,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async arg=>{calls.push(arg.args[1]);return [{frameId:0,result:{state:"menu_pointer",x:40,y:50}}]}},debugger:{attach:async()=>calls.push("attach"),detach:async()=>calls.push("detach"),sendCommand:async(_t,m,p)=>{assert.equal(m,"Input.dispatchMouseEvent");assert.equal(p.button,"right");assert.equal(p.x,40);assert.equal(p.y,50);calls.push(p.type)}}};
+ const a=nativeAdapter({chromeApi});assert.deepEqual(await a.control(ctx,{},"menu"),{state:"menu_requested"});assert.deepEqual(calls,["menu","attach","menu_pointer","mousePressed","mouseReleased","detach"]);
+});
+test("11G4A refuses changed pointer, inactive window or missing permission before native input",async()=>{
+ const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"};
+ for(const why of ["pointer","window","permission"]){let sent=0,detached=0;
+ const chromeApi={tabs:{get:async()=>({...ctx,id:1,active:true})},windows:{get:async()=>({focused:why!=="window"})},permissions:{contains:async()=>why!=="permission"},scripting:{executeScript:async arg=>[{frameId:0,result:{state:"menu_pointer",x:why==="pointer"&&arg.args[1]==="menu_pointer"?41:40,y:50}}]},debugger:{attach:async()=>{},detach:async()=>{detached++},sendCommand:async()=>{sent++}}};
+ const a=nativeAdapter({chromeApi}),r=await a.control(ctx,{},"menu");assert.equal(r.state,"blocked");assert.equal(sent,0);assert.equal(detached,why==="permission"?0:1);
+ }
+});

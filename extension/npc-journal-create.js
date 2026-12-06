@@ -7,7 +7,7 @@ const direct=(p,q)=>q.kind==="folder"?p.folders.filter(x=>x.parentFolderId===q.p
 const allIds=p=>new Set([...p.folders.map(x=>x.folderId),...p.members.map(x=>x.characterId)]);
 // Native UI adapter. No Roll20 model/API calls, no drag, no global Add,
 // no permission/token edits. Unknown UI is a blocker, not a fallback.
-function controlCreation(a,stage){
+async function controlCreation(a,stage){
  const fail=reason=>({state:"blocked",reason});
  try{
   if(!a||typeof a.nonce!=="string"||Date.now()>=a.deadline)return fail("deadline");
@@ -22,7 +22,32 @@ function controlCreation(a,stage){
   const parents=folders.filter(e=>e.getAttribute("data-globalfolderid")===a.parentFolderId);
   if(rootsById.length!==1||parents.length!==1||!(rootsById[0]===parents[0]||rootsById[0].contains(parents[0])))return fail("parent_unverified");
   const parent=parents[0],dialogs=all(document,".ui-dialog").filter(visible);
-  const menus=()=>all(document,'[role="menu"],.context-menu-list,.context-menu').filter(visible).filter((e,i,arr)=>!arr.some(x=>x!==e&&x.contains(e)));
+  const menuSelector='[role="menu"],.context-menu-list,.context-menu,.contextmenu,.contextMenu,[data-context-menu]';
+  const menus=()=>all(document,menuSelector).filter(visible).filter((e,i,arr)=>!arr.some(x=>x!==e&&x.contains(e)));
+  const folderLabels=["add subfolder","create subfolder","add folder","create folder","adicionar subpasta","criar subpasta","adicionar pasta","criar pasta"];
+  const characterLabels=["add character","create character","adicionar personagem","criar personagem"];
+  const handoutLabels=["add handout","create handout","adicionar handout","criar handout","adicionar documento","criar documento","adicionar folheto","criar folheto"];
+  const allLabels=[...folderLabels,...characterLabels,...handoutLabels];
+  const actions=()=>all(document,'[role="menuitem"],button,a,li,[data-action]').filter(e=>enabled(e)&&allLabels.includes(text(e))).filter((e,i,arr)=>!arr.some(x=>x!==e&&e.contains(x)));
+  // For an undocumented class, require a newly visible contextual cluster
+  // with at least two distinct creation actions, outside the Journal tree,
+  // positioned near the right-click. Never select a global Add button.
+  const contextual=(node,owned)=>{
+   if(owned.baseline.includes(node)||roots[0].contains(node))return null;
+   for(let p=node.parentElement;p&&p!==document.body;p=p.parentElement){
+    if(!visible(p)||roots[0].contains(p))continue;
+    const r=p.getBoundingClientRect(),style=getComputedStyle(p);
+    if(r.width>600||r.height>600||r.width<=0||r.height<=0)continue;
+    const near=owned.x>=r.left-80&&owned.x<=r.right+80&&owned.y>=r.top-80&&owned.y<=r.bottom+80;
+    if(!near)continue;
+    const known=p.matches(menuSelector),positioned=["absolute","fixed"].includes(style.position);
+    if(!known&&!positioned)continue;
+    const list=actions().filter(x=>p.contains(x)&&!owned.baseline.includes(x));
+    const groups=[folderLabels,characterLabels,handoutLabels].filter(ls=>list.some(x=>ls.includes(text(x)))).length;
+    if(known&&list.length||positioned&&groups>=2)return p;
+   }
+   return null;
+  };
   const key="__peruziniNpcCreate11D";
   if(stage==="menu"){
    if(dialogs.length||menus().length||globalThis[key])return fail("ui_busy");
@@ -38,18 +63,39 @@ function controlCreation(a,stage){
    const h=headers[0];h.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
    const r=h.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2,hit=document.elementFromPoint(x,y);
    if(!hit||(hit!==h&&!h.contains(hit)))return fail("parent_obstructed");
-   globalThis[key]={nonce:a.nonce,parent,chosen:false,edited:false,named:false,sheet:false};
-   h.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,button:2,buttons:2,clientX:x,clientY:y,view:window}));
-   return {state:"menu_requested"};
+   globalThis[key]={nonce:a.nonce,parent,chosen:false,edited:false,named:false,sheet:false,x,y,header:h,baseline:actions()};
+   return {state:"menu_pointer",x,y};
   }
   const owned=globalThis[key];if(!owned||owned.nonce!==a.nonce||owned.parent!==parent)return fail("ownership");
+  if(stage==="menu_pointer"){
+   const h=owned.header;if(!enabled(h)||h.parentElement!==parent)return fail("parent_control");
+   const r=h.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2,hit=document.elementFromPoint(x,y);
+   if(Math.abs(x-owned.x)>1||Math.abs(y-owned.y)>1||!hit||(hit!==h&&!h.contains(hit)))return fail("parent_pointer_changed");
+   return {state:"menu_pointer",x,y};
+  }
   if(stage==="choose"){
    if(owned.chosen||dialogs.length)return fail("ui_busy");
-   const m=menus();if(m.length!==1)return fail("context_menu_unverified");
-   const labels=a.kind==="folder"?["add subfolder","create subfolder","add folder","create folder","adicionar subpasta","criar subpasta","adicionar pasta","criar pasta"]:["add character","create character","adicionar personagem","criar personagem"];
-   const nodes=all(m[0],'[role="menuitem"],button,a,li').filter(e=>enabled(e)&&labels.includes(text(e))).filter((e,i,arr)=>!arr.some(x=>x!==e&&e.contains(x)));
-   if(nodes.length!==1)return fail("create_control_unverified");
-   owned.chosen=true;if(!click(nodes[0]))return fail("create_control_obstructed");return {state:"create_dispatched"};
+   const labels=a.kind==="folder"?folderLabels:characterLabels;
+   let found=false;
+   // A bounded wait for the same menu, not a second Journal scan or click.
+   for(let n=0;n<10&&Date.now()<a.deadline;n++){
+    if(!parent.isConnected||globalThis[key]!==owned||all(document,".ui-dialog").some(visible))return fail("ui_busy");
+    const candidates=actions().map(node=>({node,menu:contextual(node,owned)})).filter(v=>v.menu);
+    const containers=[...new Set(candidates.map(v=>v.menu))].filter((e,i,arr)=>!arr.some(x=>x!==e&&e.contains(x)));
+    if(containers.length>1)return fail("context_menu_ambiguous");
+    if(containers.length===1){
+     found=true;
+     const nodes=candidates.filter(v=>containers[0].contains(v.node)&&labels.includes(text(v.node))).map(v=>v.node);
+     if(nodes.length>1)return fail("create_control_ambiguous");
+     if(nodes.length===1){
+      owned.chosen=true;
+      if(!click(nodes[0]))return fail("create_control_obstructed");
+      return {state:"create_dispatched"};
+     }
+    }
+    await new Promise(r=>setTimeout(r,120));
+   }
+   return fail(found?"create_control_unverified":"context_menu_missing");
   }
   if(!owned.chosen)return fail("creation_not_dispatched");
   const exactDialog=d=>{const ids=[d,...all(d,"[data-characterid],[data-character-id]").filter(e=>e.closest(".ui-dialog")===d)].flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);return ids.length>0&&ids.every(x=>x===a.newId)};
@@ -133,7 +179,9 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    const findNew=async()=>{const p=await guard(),found=direct(p,q).filter(x=>!prior.has(x.id));if(found.length>1)throw Error("multiple_new_entries");return found[0]??null};
    const assertNew=async id=>{const e=await findNew();if(!e||e.id!==id)throw Error("new_entry_changed");return e};
    const step=async(stage,newId=null)=>{if(newId)await assertNew(newId);else await guard();const r=await adapter.control(session.context,{...arg,newId},stage);if(r?.state==="blocked"||!r)throw Error(r?.reason??"native_control_unverified");return r.state};
-   if(await step("menu")!=="menu_requested")throw Error("context_menu_unverified");attempted=true;if(await step("choose")!=="create_dispatched")throw Error("create_control_unverified");
+   // Hold the durable flight from the first native UI action. A partial
+   // mouse dispatch may leave a contextual menu open even without creation.
+   attempted=true;if(await step("menu")!=="menu_requested")throw Error("context_menu_unverified");if(await step("choose")!=="create_dispatched")throw Error("create_control_unverified");
    let entry=null;
    for(let n=0;n<8&&!entry;n++){entry=await findNew();if(!entry)await sleep(200);}
    if(q.kind==="folder"&&!entry){await step("name");for(let n=0;n<12&&!entry;n++){entry=await findNew();if(!entry)await sleep(200);}}
@@ -173,7 +221,25 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
 function nativeAdapter({chromeApi,reader,identity}){
  const inject=async(ctx,func,args,frameId=0)=>{const t=await chromeApi.tabs.get(ctx.tabId);if(!t.active||t.windowId!==ctx.windowId||t.url!==ctx.url)return null;const r=await chromeApi.scripting.executeScript({target:{tabId:ctx.tabId,frameIds:[frameId]},func,args});return r.length===1&&r[0].frameId===frameId?r[0].result:null};
  return {
-  control:(ctx,a,s)=>inject(ctx,controlCreation,[a,s]),
+  control:async(ctx,a,s)=>{
+   if(s!=="menu")return inject(ctx,controlCreation,[a,s]);
+   const p=await inject(ctx,controlCreation,[a,"menu"]);
+   if(p?.state!=="menu_pointer")return p;
+   const target={tabId:ctx.tabId};let attached=false;
+   try{
+    if(!await chromeApi.permissions.contains({permissions:["debugger"]}))return {state:"blocked",reason:"debugger_permission_missing"};
+    await chromeApi.debugger.attach(target,"1.3");attached=true;
+    const live=await chromeApi.tabs.get(ctx.tabId);
+    if(!live.active||live.windowId!==ctx.windowId||live.url!==ctx.url||!await chromeApi.permissions.contains({permissions:["debugger"]}))return {state:"blocked",reason:"parent_pointer_changed"};
+    const w=await chromeApi.windows.get(ctx.windowId);if(!w.focused)return {state:"blocked",reason:"window_not_focused"};
+    const again=await inject(ctx,controlCreation,[a,"menu_pointer"]);
+    if(again?.state!=="menu_pointer"||again.x!==p.x||again.y!==p.y||!Number.isFinite(p.x)||!Number.isFinite(p.y))return {state:"blocked",reason:"parent_pointer_changed"};
+    await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mousePressed",x:p.x,y:p.y,button:"right",buttons:2,clickCount:1});
+    await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mouseReleased",x:p.x,y:p.y,button:"right",buttons:0,clickCount:1});
+    return {state:"menu_requested"};
+   }catch{return {state:"blocked",reason:attached?"context_menu_input_failed":"debugger_attach_failed"}}
+   finally{if(attached)try{await chromeApi.debugger.detach(target)}catch{}}
+  },
   dialog:(ctx,id)=>inject(ctx,id=>{const ds=Array.from(document.querySelectorAll(".ui-dialog")).filter(d=>d.getClientRects().length&&getComputedStyle(d).visibility==="visible"&&getComputedStyle(d).display!=="none");if(!ds.length)return "none";if(ds.length!==1)return "foreign";const d=ds[0],ids=[d,...Array.from(d.querySelectorAll("[data-characterid],[data-character-id]")).filter(e=>e.closest(".ui-dialog")===d)].flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);return ids.length&&ids.every(x=>x===id)?"owned":"foreign"},[id]),
   identity:async(ctx,id,name)=>{const s=await reader.scan(ctx.tabId),i=s.resolved?.identity;return identity.targetMatches(s.resolved,{campaignId:"21274538",characterId:id})&&i.characterName===name?i:null},
   mode:(ctx,i)=>inject(ctx,chooseNpcMode,[i],i.frameId),
