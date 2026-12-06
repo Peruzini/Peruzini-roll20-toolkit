@@ -90,3 +90,24 @@ test("10G4F4 DOM adoption claims only the matching single open dialog",()=>{
  const f=domFixture();f.preopen();assert.equal(f.call("adopt").state,"claimed");f.hitClose();assert.equal(f.call("close").state,"dispatched");assert.deepEqual(f.counts(),[0,0,1]);
  const g=domFixture();g.preopen();g.foreign();assert.equal(g.call("adopt").reason,"adopt_dialog_unverified");assert.equal(g.call("close").reason,"ownership");
 });
+
+
+test("10G6 normal write opens and closes once without full snapshot",async()=>{
+ const f=fixture({changed:true,readThrow:true}),result={status:"ok",data:{persistenceConfirmed:false,results:[{field:"npc_senses",status:"native_input_observed"}]}};
+ let executions=0;const r=await f.nav.roundTrip(grant,target,async guard=>{await guard();executions++;return result});
+ assert.equal(r.state,"verified");assert.equal(r.persistenceConfirmed,false);assert.equal(r.result,result);assert.equal(executions,1);assert.equal(f.reads(),0);assert.equal(f.calls.filter(x=>x==="open").length,1);assert.equal(f.calls.filter(x=>x==="close").length,1);assert.ok(!r.diagnostic.trace.some(x=>x.cycle==="reopen"));
+});
+test("10G6 explicit adoption with read command retains the requested round trip",async()=>{
+ const f=fixture({adopt:true}),result={status:"ok",data:{}},r=await f.nav.roundTrip({...grant,adoptOpen:true},target,async guard=>{await guard();return result});
+ assert.equal(r.state,"verified");assert.equal(r.persistenceConfirmed,true);assert.equal(f.reads(),2);assert.equal(f.calls.filter(x=>x==="open").length,1);assert.equal(f.calls.filter(x=>x==="close").length,2);
+});
+test("10G6 real operation failure still requires recovery; no reopening or second mutation",async()=>{
+ for(const result of [{status:"error",error:"native_value_not_confirmed"},{status:"ok",data:{outcome:"partial"}}]){
+  const f=fixture();let executions=0;const r=await f.nav.roundTrip(grant,target,async()=>{executions++;return result});
+  assert.equal(r.reason,"operation_incomplete");assert.equal(r.recoveryRequired,true);assert.equal(f.reads(),0);assert.equal(executions,1);assert.equal(f.calls.filter(x=>x==="open").length,1);assert.equal(f.calls.filter(x=>x==="close").length,0);
+ }
+});
+test("10G6 failure to close a verified operation is not reported as success",async()=>{
+ const f=fixture({closeThrow:true});const r=await f.nav.roundTrip(grant,target,async()=>({status:"ok",data:{}}));
+ assert.equal(r.state,"blocked");assert.equal(r.reason,"frame_removed");assert.equal(r.recoveryRequired,true);assert.equal(f.reads(),0);assert.equal(f.calls.filter(x=>x==="open").length,1);
+});

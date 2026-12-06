@@ -252,6 +252,14 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
     await assertSheet(token);
    }else await open(token);
    if(operation){phase="operation";mark("invoke_command");result=await operation(async()=>{await assertSheet(token);mark("invoke_command");});mark("invoke_command","returned");if(result?.status!=="ok"||result?.data?.outcome==="partial")throw Error("operation_incomplete");await assertSheet(token);}
+   // Normal operational commands already validate their own requested data.
+   // Close exactly once; no full-sheet export or redundant reopening.
+   // Only explicit adoption (or the standalone diagnostic without a command)
+   // runs the historical persistence round trip.
+   if(operation&&grant.adoptOpen!==true){
+    await close(token);phase="complete";mark("operation_closed","ok");
+    return {state:"verified",characterId:target.characterId,persistenceConfirmed:false,diagnostic:detail("verified"),result};
+   }
    const before=await read(token);await close(token);
    cycle="reopen";phase="reopen";mark("reopen_start");token=nonce();await open(token);const after=await read(token);
    phase="compare";mark("compare_reopened");if(before!==after)throw Error("snapshot_changed");
