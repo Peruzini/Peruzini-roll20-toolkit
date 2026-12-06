@@ -164,8 +164,10 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  const beginGroup=async a=>{if(await flight()||await groupFlight()||clock()>=a.deadline||!same(a.grant,await get()))return false;await store.set({[GROUP]:{requestId:a.requestId,grantId:a.grant.grantId,rootId:a.rootId,target:{campaignId:CAMPAIGN,characterId:"npc-group"},progress:[]}});return true};
  const checkpointGroup=async(a,progress)=>{const g=await groupFlight();if(g?.requestId===a.requestId)await store.set({[GROUP]:{...g,progress:progress.map(r=>({...r}))}})};
  const clearGroup=async a=>{const g=await groupFlight();if(!a||g?.requestId===a.requestId)await store.remove(GROUP)};
+ const diagnosticContext=async()=>{const g=await get();if(!g)return null;const s=await scan();return s&&s.p.rootId===g.rootId&&same(g,await get())?{grant:g,rootId:g.rootId,context:s.context}:null};
+ const diagnosticCurrent=async a=>!!a&&same(a.grant,await get())&&await access();
  const status=async()=>{const g=await get();return {state:g?"npc_folder_approved":"npc_folder_idle",folderName:FOLDER,...(g?{campaignId:g.campaignId,rootId:g.rootId,approvedAt:g.approvedAt}:{})}};
- return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation,groupFlight,prepareGroup,groupCurrent,beginGroup,checkpointGroup,clearGroup};
+ return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation,groupFlight,prepareGroup,groupCurrent,beginGroup,checkpointGroup,clearGroup,diagnosticContext,diagnosticCurrent};
 }
 function validQuery(q){return !!q&&Object.keys(q).length===3&&Number.isSafeInteger(q.offset)&&q.offset>=0&&q.offset<=2000&&Number.isSafeInteger(q.limit)&&q.limit>=1&&q.limit<=100&&(q.snapshot===null||typeof q.snapshot==="string"&&/^[a-f0-9]{64}$/.test(q.snapshot));}
 const api={inspectRoot,validPreview,validGrant,validQuery,createPolicy,KEY,FLIGHT,GROUP};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcFolderPolicy=api;

@@ -1,6 +1,6 @@
 "use strict";
 // Loaded by the packaged service worker; never by a Roll20 content script.
-importScripts("bridge-config.js","bridge-client.js","bridge-agent.js","bridge-pump.js","identity.js","exporter.js","panel-reader.js","read-selection.js","bridge-read.js","general-write.js","batch-contract.js","batch-write.js","npc-build-contract.js","npc-build.js","npc-group-contract.js","npc-group.js","operation-router.js","npc-folder-policy.js","npc-journal-create.js","journal-scope.js","journal-navigator.js","journal-batch.js");
+importScripts("bridge-config.js","bridge-client.js","bridge-agent.js","bridge-pump.js","identity.js","exporter.js","panel-reader.js","read-selection.js","bridge-read.js","general-write.js","batch-contract.js","batch-write.js","npc-build-contract.js","npc-build.js","npc-group-contract.js","npc-group.js","operation-router.js","npc-folder-policy.js","npc-journal-create.js","npc-menu-diagnostic.js","journal-scope.js","journal-navigator.js","journal-batch.js");
 const BRIDGE_ORIGIN=globalThis.PeruziniBridgeOrigin;
 const bridgeClient=PeruziniBridgeClient.createClient({origin:BRIDGE_ORIGIN,credentials:"include"});
 const READ_KEY="peruziniRemoteReadEnabled";
@@ -13,8 +13,9 @@ const buildNpc=PeruziniNpcBuild.createBuilder({writer:writeCommand,readCommand,b
 const manualExecute=PeruziniOperationRouter.createSheetExecutor({readCommand,writeCommand,batchCommand});
 const folderPolicy=PeruziniNpcFolderPolicy.createPolicy({chromeApi:chrome,enabled});
 const runGroup=PeruziniNpcGroup.createGroupRunner({policy:folderPolicy});
+const diagnoseMenu=PeruziniNpcMenuDiagnostic.createDiagnostic({chromeApi:chrome,policy:folderPolicy});
 const createEntry=PeruziniNpcJournalCreate.createCreator({policy:folderPolicy,adapter:PeruziniNpcJournalCreate.nativeAdapter({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity})});
-journalController=PeruziniJournalBatch.createController({chromeApi:chrome,enabled,writer:writeCommand,manualExecute,folderPolicy,createEntry,buildNpc,runGroup,navigatorFactory:(grantCurrent,scopeCheck,operationBudgetMs)=>PeruziniJournalNavigator.createNavigator({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity,enabled,grantCurrent,scopeCheck,operationBudgetMs})});
+journalController=PeruziniJournalBatch.createController({chromeApi:chrome,enabled,writer:writeCommand,manualExecute,folderPolicy,createEntry,buildNpc,runGroup,diagnoseMenu,navigatorFactory:(grantCurrent,scopeCheck,operationBudgetMs)=>PeruziniJournalNavigator.createNavigator({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity,enabled,grantCurrent,scopeCheck,operationBudgetMs})});
 const pump=PeruziniBridgePump.createPump({
  chromeApi:chrome,client:bridgeClient,enabled,
  credentialCurrent:async p=>{
@@ -34,7 +35,7 @@ chrome.runtime.onInstalled.addListener(()=>{withAccess(()=>bridgeAgent.initializ
 chrome.runtime.onStartup.addListener(()=>{withAccess(()=>bridgeAgent.initialize()).catch(()=>{});});
 chrome.alarms.onAlarm.addListener(alarm=>{if(alarm.name===PeruziniBridgeAgent.ALARM)withAccess(()=>bridgeAgent.heartbeat()).catch(()=>{});});
 chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
- if(sender.id!==chrome.runtime.id||sender.url!==chrome.runtime.getURL("sidepanel.html")||!msg||typeof msg!=="object"||!["bridge_pair","bridge_status","bridge_disconnect","bridge_read_enable","bridge_read_disable","bridge_write_arm","bridge_write_cancel","bridge_journal_preview","bridge_journal_approve","bridge_journal_cancel","bridge_journal_status","bridge_journal_recover","bridge_npc_folder_approve","bridge_npc_folder_revoke","bridge_npc_folder_status"].includes(msg.action))return false;
+ if(sender.id!==chrome.runtime.id||sender.url!==chrome.runtime.getURL("sidepanel.html")||!msg||typeof msg!=="object"||!["bridge_pair","bridge_status","bridge_disconnect","bridge_read_enable","bridge_read_disable","bridge_write_arm","bridge_write_cancel","bridge_journal_preview","bridge_journal_approve","bridge_journal_cancel","bridge_journal_status","bridge_journal_recover","bridge_npc_folder_approve","bridge_npc_folder_revoke","bridge_npc_folder_status","bridge_npc_menu_diagnostic"].includes(msg.action))return false;
  const run=async()=>{
   await initialized;await startup.catch(()=>{});
   if(msg.action==="bridge_disconnect"){await chrome.storage.local.remove(READ_KEY);await journalController.revokeFolder();await journalController.cancel();const result=await bridgeAgent.disconnect();await pump.stop();return result;}
@@ -45,6 +46,7 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
   if(msg.action==="bridge_npc_folder_approve"){if(!await permission())return {state:"permission_required"};return journalController.approveFolder();}
   if(msg.action==="bridge_npc_folder_revoke")return journalController.revokeFolder();
   if(msg.action==="bridge_npc_folder_status")return journalController.folderStatus();
+  if(msg.action==="bridge_npc_menu_diagnostic"){if(!await permission())return {state:"permission_required"};return journalController.menuDiagnostic();}
   if(msg.action==="bridge_journal_cancel")return journalController.cancel();
   if(msg.action==="bridge_journal_status")return journalController.status();
   if(msg.action==="bridge_journal_recover")return journalController.recover();

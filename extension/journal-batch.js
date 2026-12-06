@@ -15,7 +15,7 @@ function allowed(c){
  // the existing batch writer with anchors, duplicate check and readback.
  return false;
 }
-function createController({chromeApi,enabled,writer,manualExecute,navigatorFactory,inventory=()=>scope.preview({chromeApi,enabled}),clock=Date.now,nonce=()=>crypto.randomUUID(),folderPolicy=null,createEntry=null,buildNpc=null,runGroup=null}){
+function createController({chromeApi,enabled,writer,manualExecute,navigatorFactory,inventory=()=>scope.preview({chromeApi,enabled}),clock=Date.now,nonce=()=>crypto.randomUUID(),folderPolicy=null,createEntry=null,buildNpc=null,runGroup=null,diagnoseMenu=null}){
  const store=chromeApi.storage.session;
  let busy=false,epoch=0,active=null,groupRunning=false;
  const get=async k=>(await store.get(k))[k];
@@ -150,6 +150,7 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
    if(!runGroup||!groupContract.validGroupCommand(c,clock())||await get(KEY)||await flight())return block(c,"npc_group_scope_blocked");
    groupRunning=true;return await runGroup(c,executeOne);
   }catch{return block(c,"npc_group_execution_uncertain")}finally{groupRunning=false;busy=false}};
+ const menuDiagnostic=async()=>{if(busy||await get(KEY)||!diagnoseMenu)return {state:"menu_diagnostic_blocked",reason:"journal_busy"};busy=true;try{return await diagnoseMenu()}finally{busy=false}};
  const manualArm=async()=>{if(busy||await get(KEY)||await flight())return {state:"write_blocked",reason:"journal_active_or_recovery"};busy=true;try{return await writer.arm()}finally{busy=false}};
  const status=async()=>{const g=await get(KEY),f=await flight();return {state:f?"journal_recovery_required":g&&clock()<g.expiresAt?"journal_approved":"journal_idle",count:g?.members?.length??0,expiresAt:g?.expiresAt??null,diagnostic:(await get(DIAG))??null}};
  // Explicit recovery button only clears local lock after all dialogs are
@@ -158,7 +159,7 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
  const approveFolder=async()=>{if(busy)return {state:"journal_blocked",reason:"busy"};busy=true;try{if(await get(KEY)||await flight())return {state:"journal_blocked",reason:"journal_active_or_recovery"};return await folderPolicy?.approve()??{state:"journal_blocked",reason:"folder_unavailable"}}finally{busy=false}};
  const revokeFolder=async()=>{if(!folderPolicy)return {state:"npc_folder_idle"};const r=await folderPolicy.revoke();if(active?.grant?.persistent)await writer.clear();return r};
  const folderStatus=async()=>await folderPolicy?.status()??{state:"npc_folder_idle"};
- return {approve,cancel,execute,authorize,manualArm,status,recover,verifyInventoryResult,approveFolder,revokeFolder,folderStatus};
+ return {approve,cancel,execute,authorize,manualArm,status,recover,verifyInventoryResult,approveFolder,revokeFolder,folderStatus,menuDiagnostic};
 }
 const api={createController,allowed,KEY,INFLIGHT,DIAG};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniJournalBatch=api;
 })(globalThis);
