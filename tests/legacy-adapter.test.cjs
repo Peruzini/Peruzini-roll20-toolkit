@@ -2,7 +2,7 @@ const test=require("node:test"),assert=require("node:assert/strict"),vm=require(
 const {control,controlRow}=require("../extension/general-write.js");
 // Minimal deterministic DOM fixture: models the published Legacy sibling flags,
 // repeating rows and CSS hit-test results; not a replacement for real Chrome.
-function fixture({obstruction="center",hidden=false,section="inventory",field="itemweight",qualified=false,page="core",tab="core",normalizedFlag=false,adjacentControls=false,wrongControls=false,buttonTag="button",mirror=false,duplicateControls=false,npc=false,sectionHidden=false,npcMain=false,npcFlagHidden=false,wrongNpcFlag=false,npcRowGear=false,wrappedGear=false,unnamedGear=false,duplicateGear=false,wrongGearName=false}={}){
+function fixture({obstruction="center",hidden=false,section="inventory",field="itemweight",qualified=false,page="core",tab="core",normalizedFlag=false,adjacentControls=false,wrongControls=false,buttonTag="button",mirror=false,duplicateControls=false,npc=false,sectionHidden=false,npcMain=false,npcFlagHidden=false,wrongNpcFlag=false,npcRowGear=false,wrappedGear=false,unnamedGear=false,duplicateGear=false,wrongGearName=false,nativeGear=false,nativeGearHidden=false,nativeGearDisabled=false,nativeGearWrongClass=false,nativeGearNoOpen=false,nativeGearWrongPanel=false}={}){
  const rect={left:100,right:140,top:100,bottom:120,width:40,height:20};
  function matches(node,selector){
   return selector.split(",").some(raw=>{
@@ -46,13 +46,20 @@ function fixture({obstruction="center",hidden=false,section="inventory",field="i
  const pg=node("div","sheet-page sheet-"+page,{},root);pg.hiddenWhen=()=>!tabs[page].checked;
  const group=node("div","repcontainer",{"data-groupname":"repeating_"+section},pg);if(sectionHidden)group.hiddenWhen=()=>true;
  const row=node("div","repitem",{"data-reprowid":"fixture-row"},group),wrong=node("div","repitem",{"data-reprowid":"different-row"},group);
- const item=node("div",section==="inventory"?"sheet-item":"sheet-attack",{},row);
+ const nativeClass="toggle_repeating_npcaction_edit"+(nativeGearWrongClass?"":" npc_options-flag");
+ const nativeButton=nativeGear?node("button",nativeClass,{type:"submit"},row):null;
+ if(nativeButton){nativeButton.disabled=nativeGearDisabled;if(nativeGearHidden)nativeButton.hiddenWhen=()=>true;}
+ if(nativeGear&&duplicateGear)node("button",nativeClass,{type:"submit"},row);
+ const item=node("div",nativeGear?"action":section==="inventory"?"sheet-item":"sheet-attack",{},row);
  const flagName=npcRowGear?"npc_options-flag":section==="inventory"?"inventorysubflag":"options-flag",panelClass=npcRowGear?"sheet-npc_options":section==="inventory"?"sheet-subitem":"sheet-options";
  const attrFlag=normalizedFlag?flagName.replace(/-/g,"_"):flagName;
  const flagParent=wrappedGear?node("label","sheet-gear",{},item):item;
- const flag=node("input","sheet-"+flagName,{type:"checkbox",name:unnamedGear?"":wrongGearName?"attr_attack_flag":qualified?"attr_repeating_"+section+"_fixture-row_"+attrFlag:"attr_"+attrFlag},flagParent);
- if(duplicateGear)node("input","sheet-"+flagName,{type:"checkbox",name:""},flagParent);
- const panel=node("div",panelClass,{},item);panel.hiddenWhen=()=>hidden&&!flag.checked;
+ const flag=nativeGear?nativeButton:node("input","sheet-"+flagName,{type:"checkbox",name:unnamedGear?"":wrongGearName?"attr_attack_flag":qualified?"attr_repeating_"+section+"_fixture-row_"+attrFlag:"attr_"+attrFlag},flagParent);
+ if(!nativeGear&&duplicateGear)node("input","sheet-"+flagName,{type:"checkbox",name:""},flagParent);
+ const panel=node("div",nativeGear?(nativeGearWrongPanel?"other":"npc_options"):panelClass,{},item);panel.hiddenWhen=()=>hidden&&(!flag.checked||nativeGearNoOpen);
+ const display=nativeGear?node("div","display",{},item):null;
+ const roll=display?node("button","pick btn",{type:"submit"},display):null;
+ if(display)display.hiddenWhen=()=>flag.checked&&!nativeGearNoOpen;
  const e=node("input","sheet-weight",{name:qualified?"attr_repeating_"+section+"_fixture-row_"+field:"attr_"+field},hidden?panel:item);
  if(mirror){const m=node("input","",{name:e.name},row);m.hiddenWhen=()=>true;}
  const controls=node("div","repcontrol",adjacentControls?{}:{"data-groupname":wrongControls?"repeating_other":"repeating_"+section},pg);
@@ -60,7 +67,7 @@ function fixture({obstruction="center",hidden=false,section="inventory",field="i
  const del=node("button","repcontrol_del",{},row);
  const otherGroup=node("div","repcontainer",{"data-groupname":"repeating_other"},pg);
  const otherControl=node("div","repcontrol",duplicateControls?{"data-groupname":"repeating_"+section}:{},pg);const otherAdd=node("button","repcontrol_add",{},otherControl);
- const unrelated=node("input","sheet-"+flagName,{name:"attr_"+flagName,type:"checkbox"},wrong);
+ const unrelated=nativeGear?node("button","toggle_repeating_npcaction_edit npc_options-flag",{type:"submit"},wrong):node("input","sheet-"+flagName,{name:"attr_"+flagName,type:"checkbox"},wrong);
  const adjacent=node("input","",{name:"attr_"+field},wrong);adjacent.value="99";
  let alignment="center";if(mainField)mainField.scrollIntoView=o=>{alignment=o.block};
  const passiveOverlay=node("div","sheet-structural-overlay",{},root),foreignOverlay=node("div","external-overlay"),modalOverlay=node("div","modal",{"role":"dialog"},root);
@@ -70,7 +77,7 @@ function fixture({obstruction="center",hidden=false,section="inventory",field="i
  const scope={document:doc,window:{name:"fixture-frame",focus(){}},getComputedStyle:()=>({visibility:"visible",display:"block"}),innerWidth:500,innerHeight:400,Date,Array,Set,Number,Math};
  const run=vm.runInNewContext("("+control.toString()+")",scope),runRow=vm.runInNewContext("("+controlRow.toString()+")",scope);
  const edit={section,rowId:"fixture-row",field,before:"",after:"5"},identity={frameName:"fixture-frame",characterName:"Fixture",...(npc?{sheetMode:"npc"}:{})};
- return {probe:(mode,expected="")=>run(identity,edit,mode,expected,Date.now()+10000),rowProbe:(mode,action={action:"create",section,rowId:null,anchorField:null,anchorValue:null},id=identity)=>runRow(id,action,mode,Date.now()+10000),fieldProbe:(mode,patch={},expected="")=>run(identity,{...edit,...patch},mode,expected,Date.now()+10000),wireProbe:(wire,mode="prepare",expected="")=>run(identity,wire,mode,expected,Date.now()+10000),flag,unrelated,tabs,e,adjacent,add,otherAdd,del,marker,mainFlag,mainField};
+ return {probe:(mode,expected="")=>run(identity,edit,mode,expected,Date.now()+10000),rowProbe:(mode,action={action:"create",section,rowId:null,anchorField:null,anchorValue:null},id=identity)=>runRow(id,action,mode,Date.now()+10000),fieldProbe:(mode,patch={},expected="")=>run(identity,{...edit,...patch},mode,expected,Date.now()+10000),wireProbe:(wire,mode="prepare",expected="")=>run(identity,wire,mode,expected,Date.now()+10000),flag,unrelated,tabs,e,adjacent,add,otherAdd,del,marker,mainFlag,mainField,roll};
 }
 test("center overlay is bypassed by verified interior point, never neighboring control",()=>{
  const f=fixture();const result=f.probe("point");
@@ -229,4 +236,29 @@ test("10G4E ambiguous or nonpresentation row checkbox never receives a click",()
   assert.equal(f.probe("prepare").status,"blocked");assert.equal(f.flag.checked,false);
   assert.equal(f.mainFlag.checked,false);assert.equal(f.unrelated.checked,false);
  }
+});
+
+
+test("10G4F2 native button opens exact action panel without clicking roll, delete or adjacent gear",()=>{
+ for(const qualified of [false,true]){
+  const f=fixture({npc:true,npcMain:true,nativeGear:true,section:"npcaction",field:"name",hidden:true,qualified,obstruction:"none"});
+  assert.equal(f.probe("probe").reason,"npc_open_edit_panel");assert.equal(f.flag.clicks,undefined);
+  assert.equal(f.probe("prepare").status,"ready");assert.equal(f.probe("point").status,"ready");assert.equal(f.probe("prepare").status,"ready");
+  assert.equal(f.flag.clicks,1);assert.equal(f.e.value,"");
+  for(const b of [f.mainFlag,f.unrelated,f.roll,f.del])assert.equal(b.clicks,undefined);
+ }
+});
+test("10G4F2 native gear ambiguity, hidden or disabled button, unexpected panel and stale before fail closed",()=>{
+ for(const opts of [{duplicateGear:true},{nativeGearHidden:true},{nativeGearDisabled:true},{nativeGearWrongClass:true},{nativeGearWrongPanel:true}]){
+  const f=fixture({npc:true,nativeGear:true,section:"npcaction",field:"name",hidden:true,obstruction:"none",...opts});
+  assert.equal(f.probe("prepare").status,"blocked");assert.equal(f.flag.clicks,undefined);
+ }
+ const f=fixture({npc:true,nativeGear:true,section:"npcaction",field:"name",hidden:true,obstruction:"none"});
+ assert.equal(f.probe("prepare","stale").status,"blocked");assert.equal(f.flag.clicks,undefined);
+});
+test("10G4F2 pending panel receives one click and read-only probes",()=>{
+ const f=fixture({npc:true,nativeGear:true,nativeGearNoOpen:true,section:"npcaction",field:"name",hidden:true,obstruction:"none"});
+ assert.equal(f.probe("prepare").status,"opening");
+ for(let i=0;i<3;i++)assert.equal(f.probe("probe").reason,"npc_open_edit_panel");
+ assert.equal(f.flag.clicks,1);assert.equal(f.roll.clicks,undefined);assert.equal(f.e.value,"");
 });

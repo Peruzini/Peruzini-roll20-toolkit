@@ -123,6 +123,29 @@ function control(identity,edit,mode,expected,deadline){
   }
   return [...new Set(out)].reverse();
  }
+ // 10G4F1 observed Classic npcaction structure; no inference for other groups.
+ function nativeActionGear(targets){
+  if(actualMode!=="npc"||scalar||edit.section!=="npcaction")return null;
+  const cls=(e,c)=>e.classList.contains(c)||e.classList.contains("sheet-"+c);
+  const rowSelector="[data-reprowid],[data-rep-row-id]";
+  const groups=Array.from(sheet.querySelectorAll(".repcontainer[data-groupname]")).filter(g=>g.closest(".charsheet")===sheet&&g.getAttribute("data-groupname")==="repeating_npcaction");
+  const rows=groups.flatMap(g=>Array.from(g.querySelectorAll(rowSelector)).filter(r=>r.closest(".repcontainer")===g&&(r.getAttribute("data-reprowid")||r.getAttribute("data-rep-row-id"))===edit.rowId));
+  const buttons=rows.flatMap(r=>Array.from(r.children).filter(b=>b.tagName==="BUTTON"&&cls(b,"toggle_repeating_npcaction_edit")));
+  if(!buttons.length)return null;
+  if(groups.length!==1||rows.length!==1||buttons.length!==1)return fail("npc_native_gear_ambiguous");
+  const row=rows[0],button=buttons[0];
+  if(!cls(button,"npc_options-flag")||button.type!=="submit"||button.disabled||button.closest("[inert]")||button.closest(".charsheet")!==sheet||button.closest(rowSelector)!==row||!visible(row)||!visible(button))return fail("npc_native_gear_unavailable");
+  const actions=Array.from(row.children).filter(e=>e.tagName==="DIV"&&cls(e,"action"));
+  if(actions.length!==1)return fail("npc_native_action_ambiguous");
+  const action=actions[0],panels=Array.from(action.children).filter(e=>e.tagName==="DIV"&&cls(e,"npc_options"));
+  const displays=Array.from(action.children).filter(e=>e.tagName==="DIV"&&cls(e,"display"));
+  if(panels.length!==1||displays.length!==1||!visible(action)||!visible(displays[0])||visible(panels[0]))return fail("npc_native_panel_state");
+  const panel=panels[0],ownedTargets=targets.filter(e=>panel.contains(e)&&e.closest(rowSelector)===row&&e.closest(".repcontainer")===groups[0]);
+  if(ownedTargets.length!==1||targets.length!==1)return fail("npc_native_target_ambiguous");
+  if(Date.now()>=deadline)return fail("context");
+  button.click(); // Only the observed presentation button; never roll/delete/move.
+  return {status:"opening"};
+ }
  if(mode==="prepare"&&all.length&&!all.some(e=>visible(e)&&eligible(e))){
   const candidates=all.filter(eligible);
   const pages=[...new Set(candidates.map(pageOf).filter(Boolean))];
@@ -137,6 +160,12 @@ function control(identity,edit,mode,expected,deadline){
    const matching=eligibleTargets.filter(e=>e.type==="checkbox"?e.checked===expected:e.value===expected);
    // A hidden mirror must not prevent opening the unique editable panel.
    const targets=matching.length?matching:eligibleTargets;
+   const nativeGear=nativeActionGear(matching);
+   if(nativeGear){
+    if(nativeGear.status!=="opening")return nativeGear;
+    all=refresh();
+    if(!all.some(e=>visible(e)&&eligible(e)))return {status:"opening",reason:"npc_native_panel_opening"};
+   }else{
    const paths=targets.map(e=>({e,flags:matchingFlags(e).filter(t=>actualMode!=="npc"||scalar?t.name==="attr_npc_options-flag"||actualMode!=="npc":(["options-flag","sheet-options-flag","npc_options-flag","sheet-npc_options-flag"].some(c=>t.classList.contains(c))))})).filter(x=>x.flags.length);
    // Do not click several alternative row gears or infer which duplicate
    // target is authoritative. One closed, structurally scoped gear only.
@@ -147,6 +176,7 @@ function control(identity,edit,mode,expected,deadline){
      t.click();
     }
    }else if(paths.length>1)return fail("presentation_control_ambiguous");
+   }
   }
   all=refresh();
  }
@@ -469,6 +499,18 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
     phase="verification";await verify(c,cmd.expiresAt,g);
     // Validate the whole batch before any edit. Exact controls; reveal only native presentation toggles.
     const rowLocate=async mode=>{const out=await chromeApi.scripting.executeScript({target:{tabId:c.t.id,frameIds:[c.i.frameId]},func:controlRow,args:[c.i,cmd.rowAction,mode,cmd.expiresAt]});return out.length===1&&out[0].frameId===c.i.frameId?out[0].result:{status:"blocked",reason:"frame"};};
+    const prepareField=async e=>{
+     let p=await locate(c,e,"prepare",e.before,cmd.expiresAt);
+     if(p?.status!=="opening")return p;
+     // A native handler may render asynchronously. Probe, never blindly re-click.
+     for(const delay of [150,300,600]){
+      await new Promise(resolve=>setTimeout(resolve,delay));
+      await verify(c,cmd.expiresAt,g);
+      p=await locate(c,e,"probe",e.before,cmd.expiresAt);
+      if(p?.status==="ready"||p?.reason!=="npc_open_edit_panel")return p;
+     }
+     return {status:"blocked",reason:"npc_native_panel_not_opened"};
+    };
     phase="preflight";
     if(rowMode){
      const p=await rowLocate("prepare");if(p?.status!=="ready")return reject("preflight:"+ (p?.reason||"row_unavailable"));
@@ -478,7 +520,7 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
     }
     else for(const [index,e] of cmd.edits.entries()){
      await verify(c,cmd.expiresAt,g);
-     const p=await locate(c,e,"prepare",e.before,cmd.expiresAt);
+     const p=await prepareField(e);
      if(p?.status!=="ready"){remember(index,p);return reject("preflight["+index+"]:"+ (p?.reason||"control_unavailable"));}
      let q=await locate(c,e,"point",e.before,cmd.expiresAt);remember(index,q);
      // Bounded read-only re-sampling after native dialog transition. No
@@ -527,7 +569,7 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
     }
     for(const [index,e] of cmd.edits.entries()){
      await verify(c,cmd.expiresAt,g);
-     phase="field_prepare";const ready=await locate(c,e,"prepare",e.before,cmd.expiresAt);if(ready?.status!=="ready")throw Error("field_"+(ready?.reason||"unavailable"));
+     phase="field_prepare";const ready=await prepareField(e);if(ready?.status!=="ready")throw Error("field_"+(ready?.reason||"unavailable"));
      phase="field_pointer";
      const p=await locate(c,e,"point",e.before,cmd.expiresAt);remember(index,p);if(p?.status!=="ready")throw Error("field_"+(p?.reason||"pointer_failed"));
      const mapped=await pointer(c,p.point);
