@@ -260,8 +260,7 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    arg={nonce:c.requestId,rootId:session.rootId,parentFolderId:q.parentFolderId,kind:q.kind,name:q.name,deadline:c.expiresAt};
    const findNew=async()=>{const p=await guard(),entries=direct(p,q);
     if(resuming){
-     const r=await policy.partial();
-     if(JSON.stringify(r)!==JSON.stringify(partial))throw Error("partial_checkpoint_changed");
+     if(!await policy.partialCurrent(partial))throw Error("partial_checkpoint_changed");
      const found=entries.filter(x=>x.id===existing.id&&[partial.observedName,q.name].includes(x.name));
      if(found.length!==1||entries.some(x=>x.id!==existing.id&&norm(x.name)===norm(q.name)))throw Error("partial_identity_changed");
      return found[0];

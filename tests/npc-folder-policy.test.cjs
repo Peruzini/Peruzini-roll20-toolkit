@@ -114,3 +114,25 @@ test("11G4Z durable intent binds fresh ID, survives flight clear and resumes onl
 test("11G4Z local legacy authorization checks exact scoped ID and prior name",async()=>{const f=fixture(),p=f.make();await p.approve();const q={parentFolderId:"mission-a",entryId:"npc-a",observedName:"NPC A",name:"Final"};for(const bad of [{...q,entryId:"pc-a"},{...q,observedName:"Wrong"},{...q,parentFolderId:"root-a"}])assert.equal((await p.approvePartial(bad)).state,"npc_partial_blocked");assert.equal((await p.approvePartial(q)).state,"npc_partial_approved");assert.equal((await p.partial()).entryId,"npc-a");assert.equal((await p.approvePartial({...q,name:"Other"})).state,"npc_partial_blocked");});
 
 test("11G4Z uncreated intent can be discarded locally only with unchanged direct membership",async()=>{const f=fixture(),p=f.make();await p.approve();const q={kind:"npc",parentFolderId:"mission-a",name:"Final"},a=await p.prepareCreation(q,2000);await p.beginCreation(a,"req",{campaignId,characterId:"npc-journal-create"});await p.markCreationInput(a,"req");await p.beginPartial(a,"req",q);assert.equal((await p.discardUncreatedPartial()).state,"npc_partial_blocked");await p.clearFlight("req");f.move([member,{characterId:"new",characterName:"Placeholder",folderId:"mission-a"}]);assert.equal((await p.discardUncreatedPartial()).reason,"journal_changed");f.move([member]);assert.equal((await p.discardUncreatedPartial()).state,"npc_partial_discarded");assert.equal(await p.partial(),null);});
+
+test("11G5A1 storage key reordering preserves legacy and fresh NPC checkpoints across restart",async()=>{
+ const {PARTIAL}=require("../extension/npc-folder-policy.js"),f=fixture(),p=f.make();
+ const get=f.chromeApi.storage.local.get;
+ f.chromeApi.storage.local.get=async k=>{const r=await get(k);return k===PARTIAL&&r[k]?{[k]:Object.fromEntries(Object.entries(r[k]).reverse())}:r};
+ await p.approve();const q={parentFolderId:"mission-a",entryId:"npc-a",observedName:"NPC A",name:"Final"};
+ assert.equal((await p.approvePartial(q)).state,"npc_partial_approved");
+ const next=f.make(),r=await next.partial();assert.equal((await next.partialStatus()).state,"npc_partial_ready");
+ assert.equal(await next.partialCurrent(Object.fromEntries(Object.entries(r).reverse())),true);
+ assert.equal(await next.partialCurrent({...r,entryId:"wrong"}),false);
+ assert.equal(await next.partialCurrent({...r,extra:1}),false);
+ const a=await next.prepareCreation({kind:"npc",parentFolderId:q.parentFolderId,name:q.name},2000);
+ assert.deepEqual(await next.resumePartial(a,{kind:"npc",parentFolderId:q.parentFolderId,name:q.name},r),{id:"npc-a",name:"NPC A"});
+ await next.revoke();assert.equal(await next.partialStatus(),null);
+});
+test("11G5A1 storage corruption is not accepted as a successful checkpoint",async()=>{
+ const {PARTIAL}=require("../extension/npc-folder-policy.js"),f=fixture(),p=f.make();await p.approve();
+ const set=f.chromeApi.storage.local.set;
+ f.chromeApi.storage.local.set=async o=>set(o[PARTIAL]?{...o,[PARTIAL]:{...o[PARTIAL],entryId:"altered"}}:o);
+ const q={parentFolderId:"mission-a",entryId:"npc-a",observedName:"NPC A",name:"Final"};
+ assert.equal((await p.approvePartial(q)).reason,"checkpoint_failed");assert.equal((await p.partialStatus()).state,"npc_partial_identity_unverified");
+});
