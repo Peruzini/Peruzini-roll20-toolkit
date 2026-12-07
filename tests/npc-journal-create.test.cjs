@@ -200,3 +200,36 @@ test("11G5A3 native adapter reuses exact opener and bounded claim/settle protoco
  const r=await nativeAdapter({chromeApi:api,journalControl:controlJournal,sleep:async()=>{}}).openJournal(ctx,{parentFolderId:"mission",newId:"new",observedName:"Placeholder",nonce:"op",deadline:Date.now()+30000},async()=>true);
  assert.equal(r.state,"ready");assert.deepEqual(calls,["idle","open","claim","claim","claim","settle","settle","settle","verify"]);
 });
+
+test("11G5A5 NPC native naming inserts text and clicks verified save once",async()=>{
+ const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},calls=[];
+ const api={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async o=>{const stage=o.args[1];calls.push(stage);return [{frameId:0,result:stage==="name"?{state:"npc_name_bound"}:stage==="npc_name_focus"?{state:"npc_name_ready"}:{state:"npc_name_pointer",x:120,y:220}}]}},debugger:{attach:async()=>calls.push("attach"),detach:async()=>calls.push("detach"),sendCommand:async(_t,m,p)=>{if(m==="Input.insertText"){assert.deepEqual(p,{text:"Final"});calls.push("text")}else{assert.equal(m,"Input.dispatchMouseEvent");assert.equal(p.button,"left");assert.equal(p.x,120);assert.equal(p.y,220);calls.push(p.type)}}}};
+ const r=await nativeAdapter({chromeApi:api}).control(ctx,{kind:"npc",newId:"new",observedName:"Placeholder",name:"Final",deadline:Date.now()+30000},"name",async()=>{calls.push("scope");return true});
+ assert.equal(r.state,"name_dispatched");assert.deepEqual(calls,["scope","name","attach","scope","npc_name_focus","text","npc_name_pointer","scope","npc_name_commit","mousePressed","mouseReleased","detach"]);
+});
+test("11G5A5 NPC native naming refuses missing field, changed value, changed pointer and revoked grant",async()=>{
+ const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"};
+ for(const reason of ["missing","value","pointer","grant","input"]){let texts=0,clicks=0,scopes=0;
+ const api={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async o=>{const stage=o.args[1];return [{frameId:0,result:stage==="name"?reason==="missing"?{state:"blocked",reason:"name_control_unverified"}:{state:"npc_name_bound"}:stage==="npc_name_focus"?{state:"npc_name_ready"}:reason==="value"?{state:"blocked",reason:"name_value_unverified"}:{state:"npc_name_pointer",x:reason==="pointer"&&stage==="npc_name_commit"?121:120,y:220}}]}},debugger:{attach:async()=>{},detach:async()=>{},sendCommand:async(_t,m)=>{if(m==="Input.insertText"){texts++;if(reason==="input")throw Error("transport")}else clicks++}}};
+ const r=await nativeAdapter({chromeApi:api}).control(ctx,{kind:"npc",newId:"new",observedName:"Placeholder",name:"Final",deadline:Date.now()+30000},"name",async()=>++scopes<3||reason!=="grant");assert.equal(r.state,"blocked");assert.equal(texts,reason==="missing"?0:1);assert.equal(clicks,0);
+ }
+});
+test("11G5A5 real character name CSS class, exact old value and save button are bound without touching other text fields",async()=>{
+ const {controlCreation}=require("../extension/npc-journal-create.js"),old={doc:global.document,style:global.getComputedStyle,key:global.__peruziniNpcCreate11D};
+ const make=(tag,txt="",attrs={})=>({tagName:tag,textContent:txt,children:[],isConnected:true,disabled:false,visible:true,attrs,classList:{contains:k=>(attrs.class||"").split(" ").includes(k)},getAttribute:k=>attrs[k]??null,getClientRects(){return this.visible?[{}]:[]},getBoundingClientRect:()=>({left:0,right:100,top:0,bottom:40}),closest(q){return q===".ui-dialog"?this.parentElement:null},scrollIntoView(){},contains(n){return n===this||this.children.some(c=>c.contains(n))},click(){throw Error("synthetic forbidden")}});
+ const journal=make("OL"),root=make("LI","",{"data-globalfolderid":"root",class:"dd-folder"}),head=make("DIV","Peruzini NPC",{class:"dd-content"}),row=make("LI","",{"data-itemid":"new",class:"character"}),label=make("SPAN","Placeholder"),d=make("DIV","",{"data-characterid":"new",class:"ui-dialog"}),input=make("INPUT","",{class:"name",type:"text"}),other=make("INPUT","",{type:"text"}),save=make("BUTTON","Save Changes",{class:"save-button"});
+ const link=(p,...children)=>{p.children=children;for(const c of children)c.parentElement=p};link(journal,root);link(root,head,row);link(row,label);link(d,input,other,save);row.closest=q=>q==="[data-globalfolderid]"?root:null;label.closest=q=>q==="[data-itemid]"?row:null;
+ journal.querySelectorAll=q=>q==="li.dd-folder[data-globalfolderid]"?[root]:[];root.querySelectorAll=q=>q==="[data-itemid]"?[row]:[];row.querySelectorAll=q=>q===".name"?[label]:[];
+ let duplicate=false,foreign=false;d.querySelectorAll=q=>q==='input.name[type="text"]'?(duplicate?[input,other]:[input]):q==="button.save-button"?[save]:[];d.getAttribute=k=>k==="data-characterid"?(foreign?"wrong":"new"):null;
+ input.value="Placeholder";other.value="Untouched";input.focus=()=>{global.document.activeElement=input};input.select=()=>{input.selectionStart=0;input.selectionEnd=input.value.length};
+ global.document={querySelectorAll:q=>q==="#journalfolderroot"?[journal]:q===".ui-dialog"&&d.visible?[d]:[],elementFromPoint:()=>save};
+ global.getComputedStyle=e=>({visibility:"visible",display:e.visible?"block":"none"});
+ const a={nonce:"op",rootId:"root",parentFolderId:"root",kind:"npc",name:"Final",observedName:"Placeholder",newId:"new",deadline:Date.now()+30000};
+ try{delete global.__peruziniNpcCreate11D;d.visible=false;assert.equal((await controlCreation(a,"resume")).state,"resume_bound");d.visible=true;for(let i=0;i<3;i++)await controlCreation(a,"npc_dialog_ready");
+ duplicate=true;assert.equal((await controlCreation(a,"name")).reason,"name_control_ambiguous");duplicate=false;foreign=true;assert.equal((await controlCreation(a,"name")).reason,"new_dialog_unverified");foreign=false;
+ input.value="Wrong";assert.equal((await controlCreation(a,"name")).reason,"name_before_mismatch");input.value="Placeholder";
+ assert.equal((await controlCreation(a,"name")).state,"npc_name_bound");assert.equal((await controlCreation(a,"npc_name_focus")).state,"npc_name_ready");
+ assert.equal((await controlCreation(a,"npc_name_pointer")).reason,"name_value_unverified");input.value="Final";
+ assert.deepEqual(await controlCreation(a,"npc_name_pointer"),{state:"npc_name_pointer",x:50,y:20});assert.deepEqual(await controlCreation(a,"npc_name_commit"),{state:"npc_name_pointer",x:50,y:20});assert.equal((await controlCreation(a,"npc_name_commit")).reason,"name_already_attempted");assert.equal(other.value,"Untouched");
+ }finally{global.document=old.doc;global.getComputedStyle=old.style;if(old.key===undefined)delete global.__peruziniNpcCreate11D;else global.__peruziniNpcCreate11D=old.key}
+});

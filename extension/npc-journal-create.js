@@ -191,12 +191,43 @@ async function controlCreation(a,stage){
    if(bound.x!==x||bound.y!==y)return fail("save_pointer_changed");
    owned.named=true;return {state:"swal_name_pointer",x,y};
   }
+  // 11G5A5: confirmed native character editor controls only.
+  if(a.kind==="npc"&&["name","npc_name_focus","npc_name_pointer","npc_name_commit"].includes(stage)){
+   if(owned.named)return fail("name_already_attempted");
+   if(!a.newId||!a.observedName||dialogs.length!==1||!exactDialog(dialogs[0])||owned.dialog!==dialogs[0]||owned.readySamples<3||swals().length||menus().length)return fail("new_dialog_unverified");
+   const d=dialogs[0],inside=e=>e.closest(".ui-dialog")===d;
+   const inputs=all(d,'input.name[type="text"]').filter(e=>inside(e)&&enabled(e)&&!e.readOnly);
+   if(inputs.length!==1)return fail(inputs.length?"name_control_ambiguous":"name_control_unverified");
+   const saves=all(d,'button.save-button').filter(e=>inside(e)&&enabled(e)&&["save changes","salvar alterações"].includes(text(e)));
+   if(saves.length!==1)return fail("save_control_unverified");
+   const input=inputs[0],save=saves[0];
+   if(stage==="name"){
+    if(owned.npcName||input.value!==a.observedName)return fail("name_before_mismatch");
+    owned.npcName={dialog:d,input,save,before:a.observedName};
+    return {state:"npc_name_bound"};
+   }
+   const b=owned.npcName;
+   if(!b||b.dialog!==d||b.input!==input||b.save!==save||b.before!==a.observedName)return fail("name_binding_changed");
+   if(stage==="npc_name_focus"){
+    if(b.focused||input.value!==b.before)return fail("name_before_mismatch");
+    input.focus();input.select();
+    if(document.activeElement!==input||input.selectionStart!==0||input.selectionEnd!==input.value.length)return fail("name_focus");
+    b.focused=true;return {state:"npc_name_ready"};
+   }
+   if(!b.focused||input.value!==a.name||document.activeElement!==input)return fail("name_value_unverified");
+   save.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+   const r=save.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2,hit=document.elementFromPoint(x,y);
+   if(!Number.isFinite(x)||!Number.isFinite(y)||r.right<=r.left||r.bottom<=r.top||!hit||(hit!==save&&!save.contains(hit)))return fail("save_control_unverified");
+   if(stage==="npc_name_pointer"){b.x=x;b.y=y;return {state:"npc_name_pointer",x,y};}
+   if(b.x!==x||b.y!==y)return fail("save_pointer_changed");
+   owned.named=true;owned.transition=true;owned.readySamples=0;
+   return {state:"npc_name_pointer",x,y};
+  }
   if(stage==="name"){
    if(owned.named)return fail("name_already_attempted");
    let container;
-   if(a.kind==="npc"){
-    if(!a.newId||dialogs.length!==1||!exactDialog(dialogs[0])||owned.dialog!==dialogs[0]||owned.readySamples<3)return fail("new_dialog_unverified");container=dialogs[0];
-   }else if(a.newId){
+   if(a.kind!=="folder")return fail("name_kind_unverified");
+   if(a.newId){
     const rows=folders.filter(e=>e.getAttribute("data-globalfolderid")===a.newId&&e.parentElement?.parentElement===parent);
     if(rows.length!==1||dialogs.length)return fail("new_folder_control");container=rows[0];
    }else{
@@ -213,7 +244,6 @@ async function controlCreation(a,stage){
    input.focus();if(document.activeElement!==input)return fail("name_focus");
    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,a.name);
    input.dispatchEvent(new Event("input",{bubbles:true}));input.dispatchEvent(new Event("change",{bubbles:true}));
-   if(a.kind==="npc"){owned.transition=true;owned.readySamples=0;}
    if(input.value!==a.name||!click(saves[0]))return fail("name_commit_uncertain");
    return {state:"name_dispatched"};
   }
@@ -221,7 +251,7 @@ async function controlCreation(a,stage){
   const d=dialogs[0],controls=all(d,'button,a,[role="tab"]').filter(e=>e.closest(".ui-dialog")===d&&enabled(e));
   if(stage==="edit"){
    if(owned.edited)return fail("edit_already_attempted");
-   const edits=controls.filter(e=>["edit","editar"].includes(text(e)));if(edits.length!==1)return fail("edit_control_unverified");
+   const edits=controls.filter(e=>e.tagName==="BUTTON"&&e.classList.contains("editcharacter")&&["edit","editar"].includes(text(e)));if(edits.length!==1)return fail("edit_control_unverified");
    owned.edited=true;owned.transition=true;owned.readySamples=0;return click(edits[0])?{state:"edit_dispatched"}:fail("edit_obstructed");
   }
   if(stage==="sheet"){
@@ -281,7 +311,7 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
     }
     const found=entries.filter(x=>!prior.has(x.id));if(found.length>1)throw Error("multiple_new_entries");return found[0]??null};
    const assertNew=async id=>{const e=await findNew();if(!e||e.id!==id)throw Error("new_entry_changed");return e};
-   const step=async(stage,newId=null)=>{lastStage=stage;if(newId)await assertNew(newId);else await guard();const r=await adapter.control(session.context,{...arg,newId},stage,(stage==="choose"||stage==="name")?async()=>{await guard();return true}:undefined);if(r?.state==="blocked"||!r)throw Error(r?.reason??"native_control_unverified");return r.state};
+   const step=async(stage,newId=null)=>{lastStage=stage;if(newId)await assertNew(newId);else await guard();const r=await adapter.control(session.context,{...arg,newId},stage,(stage==="choose"||stage==="name")?async()=>{if(stage==="name"&&q.kind==="npc"){const e=await assertNew(newId);return e.name===arg.observedName;}await guard();return true}:undefined);if(r?.state==="blocked"||!r)throw Error(r?.reason??"native_control_unverified");return r.state};
    // Hold the durable flight from the first native UI action. A partial
    // mouse dispatch may leave a contextual menu open even without creation.
    await guard();
@@ -325,7 +355,7 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
     }throw Error("npc_dialog_timeout");
    };
    if(q.kind==="npc"){
-    arg.newId=newId;
+    arg.newId=newId;arg.observedName=entry.name;
     lastStage="open";
     await assertNew(newId);
     const state=await adapter.dialog(session.context,newId);
@@ -340,7 +370,7 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    }
    if(entry.name!==q.name){
     if(q.kind==="npc"){
-     await waitDialog("before_name");lastStage="name";await assertNew(newId);let named=await adapter.control(session.context,{...arg,newId},"name");
+     await waitDialog("before_name");lastStage="name";await assertNew(newId);let named=await adapter.control(session.context,{...arg,newId},"name",async()=>{const e=await assertNew(newId);return e.name===arg.observedName});
      if(named?.state==="blocked"&&named.reason==="name_control_unverified"){
       await step("edit",newId);lastStage="after_edit";await capture("after_edit");
       await waitDialog("edit_settle");await capture("edit_ready");
@@ -388,6 +418,30 @@ function nativeAdapter({chromeApi,reader,identity,observeNaming=null,journalCont
      await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mouseReleased",x:p.x,y:p.y,button:"left",buttons:0,clickCount:1});
      return {state:"create_dispatched"};
     }catch{return blocked(inputStarted?"create_input_uncertain":"create_preflight_failed")}
+    finally{if(attached)try{await chromeApi.debugger.detach(target)}catch{}}
+   }
+   if(s==="name"&&a.kind==="npc"){
+    const target={tabId:ctx.tabId};let attached=false,started=false;
+    const blocked=reason=>({state:"blocked",reason});
+    const current=async()=>{const t=await chromeApi.tabs.get(ctx.tabId);return t.active&&t.windowId===ctx.windowId&&t.url===ctx.url&&Date.now()<a.deadline&&await chromeApi.permissions.contains({permissions:["debugger"]})&&(await chromeApi.windows.get(ctx.windowId)).focused};
+    try{
+     if(!await current()||!await beforeInput())return blocked("name_context_changed");
+     const bound=await inject(ctx,controlCreation,[a,"name"]);
+     if(bound?.state!=="npc_name_bound")return bound??blocked("name_control_unverified");
+     await chromeApi.debugger.attach(target,"1.3");attached=true;
+     if(!await beforeInput()||!await current())return blocked("name_context_changed");
+     const ready=await inject(ctx,controlCreation,[a,"npc_name_focus"]);if(ready?.state!=="npc_name_ready")return blocked(ready?.reason??"name_focus");
+     if(!await current())return blocked("name_context_changed");
+     started=true;
+     await chromeApi.debugger.sendCommand(target,"Input.insertText",{text:a.name});
+     const p=await inject(ctx,controlCreation,[a,"npc_name_pointer"]);if(p?.state!=="npc_name_pointer"||!Number.isFinite(p.x)||!Number.isFinite(p.y))return blocked(p?.reason??"name_value_unverified");
+     if(!await beforeInput()||!await current())return blocked("name_context_changed");
+     const again=await inject(ctx,controlCreation,[a,"npc_name_commit"]);if(again?.state!=="npc_name_pointer"||again.x!==p.x||again.y!==p.y)return blocked(again?.reason??"save_pointer_changed");
+     if(!await current())return blocked("name_context_changed");
+     await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mousePressed",x:p.x,y:p.y,button:"left",buttons:1,clickCount:1});
+     await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mouseReleased",x:p.x,y:p.y,button:"left",buttons:0,clickCount:1});
+     return {state:"name_dispatched"};
+    }catch{return blocked(started?"name_input_uncertain":"name_preflight_failed")}
     finally{if(attached)try{await chromeApi.debugger.detach(target)}catch{}}
    }
    if(s==="name"&&a.kind==="folder"&&!a.newId){
