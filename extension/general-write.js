@@ -123,19 +123,21 @@ function control(identity,edit,mode,expected,deadline){
   }
   return [...new Set(out)].reverse();
  }
- // 10G4F1 observed Classic npcaction structure; no inference for other groups.
- function nativeActionGear(targets){
-  if(actualMode!=="npc"||scalar||edit.section!=="npcaction")return null;
+ // Observed Classic structures: npcaction (10G4F1), npctrait (11G7G2A).
+ // Explicit allowlist; no inference for other repeating groups.
+ function nativeNpcGear(targets){
+  if(actualMode!=="npc"||scalar||!["npcaction","npctrait"].includes(edit.section))return null;
+  const trait=edit.section==="npctrait",groupName=trait?"repeating_npctrait":"repeating_npcaction",gearClass=trait?"toggle_repeating_npctrait_edit":"toggle_repeating_npcaction_edit",containerClass=trait?"trait":"action";
   const cls=(e,c)=>e.classList.contains(c)||e.classList.contains("sheet-"+c);
   const rowSelector="[data-reprowid],[data-rep-row-id]";
-  const groups=Array.from(sheet.querySelectorAll(".repcontainer[data-groupname]")).filter(g=>g.closest(".charsheet")===sheet&&g.getAttribute("data-groupname")==="repeating_npcaction");
+  const groups=Array.from(sheet.querySelectorAll(".repcontainer[data-groupname]")).filter(g=>g.closest(".charsheet")===sheet&&g.getAttribute("data-groupname")===groupName);
   const rows=groups.flatMap(g=>Array.from(g.querySelectorAll(rowSelector)).filter(r=>r.closest(".repcontainer")===g&&(r.getAttribute("data-reprowid")||r.getAttribute("data-rep-row-id"))===edit.rowId));
-  const buttons=rows.flatMap(r=>Array.from(r.children).filter(b=>b.tagName==="BUTTON"&&cls(b,"toggle_repeating_npcaction_edit")));
+  const buttons=rows.flatMap(r=>Array.from(r.children).filter(b=>b.tagName==="BUTTON"&&cls(b,gearClass)));
   if(!buttons.length)return null;
   if(groups.length!==1||rows.length!==1||buttons.length!==1)return fail("npc_native_gear_ambiguous");
   const row=rows[0],button=buttons[0];
   if(!cls(button,"npc_options-flag")||button.type!=="submit"||button.disabled||button.closest("[inert]")||button.closest(".charsheet")!==sheet||button.closest(rowSelector)!==row||!visible(row)||!visible(button))return fail("npc_native_gear_unavailable");
-  const actions=Array.from(row.children).filter(e=>e.tagName==="DIV"&&cls(e,"action"));
+  const actions=Array.from(row.children).filter(e=>e.tagName==="DIV"&&cls(e,containerClass));
   if(actions.length!==1)return fail("npc_native_action_ambiguous");
   const action=actions[0],panels=Array.from(action.children).filter(e=>e.tagName==="DIV"&&cls(e,"npc_options"));
   const displays=Array.from(action.children).filter(e=>e.tagName==="DIV"&&cls(e,"display"));
@@ -160,7 +162,7 @@ function control(identity,edit,mode,expected,deadline){
    const matching=eligibleTargets.filter(e=>e.type==="checkbox"?e.checked===expected:e.value===expected);
    // A hidden mirror must not prevent opening the unique editable panel.
    const targets=matching.length?matching:eligibleTargets;
-   const nativeGear=nativeActionGear(matching);
+   const nativeGear=nativeNpcGear(matching);
    if(nativeGear){
     if(nativeGear.status!=="opening")return nativeGear;
     all=refresh();
