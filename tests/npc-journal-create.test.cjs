@@ -58,7 +58,7 @@ test("11G4E captured native Journal menu is selected by exact container and LI l
  global.document={querySelectorAll:q=>q==="#journalfolderroot"?[root]:q==="div#journalmenu.d20contextmenu"?[menu]:[],elementFromPoint:()=>menu.visible?folder:head};
  global.getComputedStyle=e=>({visibility:"visible",display:e.visible?"block":"none"});
  const a={nonce:"fixture",rootId:"root",parentFolderId:"root",kind:"folder",name:"Test",deadline:Date.now()+2000};
- try{delete global.__peruziniNpcCreate11D;assert.equal((await controlCreation(a,"menu")).state,"menu_pointer");menu.visible=true;assert.equal((await controlCreation(a,"choose")).state,"create_dispatched");assert.equal(folder.clicked,1);assert.equal(character.clicked,undefined);assert.equal(danger.clicked,undefined);assert.equal((await controlCreation(a,"choose")).reason,"ui_busy");}
+ try{delete global.__peruziniNpcCreate11D;assert.equal((await controlCreation(a,"menu")).state,"menu_pointer");menu.visible=true;assert.deepEqual(await controlCreation(a,"choose"),{state:"choose_pointer",x:50,y:20});assert.deepEqual(await controlCreation(a,"choose_pointer"),{state:"choose_pointer",x:50,y:20});assert.equal(folder.clicked,undefined);assert.equal(character.clicked,undefined);assert.equal(danger.clicked,undefined);assert.equal((await controlCreation(a,"choose")).reason,"ui_busy");}
  finally{global.document=previous.document;global.getComputedStyle=previous.getComputedStyle;if(previous.key===undefined)delete global.__peruziniNpcCreate11D;else global.__peruziniNpcCreate11D=previous.key;}
 });
 
@@ -98,4 +98,23 @@ test("11G4P evidence timeout is bounded and never dispatches input",async()=>{
  const api={tabs:{get:async()=>({...ctx,active:true})},scripting:{executeScript:async()=>new Promise(()=>{})}};
  const a=nativeAdapter({chromeApi:api,observeNaming:()=>{},evidenceTimeoutMs:5});
  assert.deepEqual(await a.evidence(ctx,{rootId:"root",parentFolderId:"root",nonce:"op"}),{state:"capture_timeout"});
+});
+
+test("11G4R native creation selection dispatches one left press and release after verified menu pointer",async()=>{
+ const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},calls=[];
+ const api={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async o=>{calls.push(o.args[1]);return [{frameId:0,result:{state:"choose_pointer",x:101,y:202}}]}},debugger:{attach:async()=>calls.push("attach"),detach:async()=>calls.push("detach"),sendCommand:async(_t,m,p)=>{assert.equal(m,"Input.dispatchMouseEvent");assert.equal(p.button,"left");assert.equal(p.x,101);assert.equal(p.y,202);assert.equal(p.clickCount,1);assert.equal(p.buttons,p.type==="mousePressed"?1:0);calls.push(p.type)}}};
+ const r=await nativeAdapter({chromeApi:api}).control(ctx,{deadline:Date.now()+30000},"choose",async()=>{calls.push("scope");return true});
+ assert.deepEqual(r,{state:"create_dispatched"});assert.deepEqual(calls,["choose","attach","scope","choose_pointer","mousePressed","mouseReleased","detach"]);
+});
+test("11G4R changed pointer, revoked grant or inactive editor prevents native selection",async()=>{
+ const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"};
+ for(const reason of ["pointer","grant","tab","window"]){let sent=0;
+ const api={tabs:{get:async()=>({...ctx,active:reason!=="tab"})},windows:{get:async()=>({focused:reason!=="window"})},permissions:{contains:async()=>true},scripting:{executeScript:async o=>[{frameId:0,result:{state:"choose_pointer",x:reason==="pointer"&&o.args[1]==="choose_pointer"?102:101,y:202}}]},debugger:{attach:async()=>{},detach:async()=>{},sendCommand:async()=>sent++}};
+ const r=await nativeAdapter({chromeApi:api}).control(ctx,{deadline:Date.now()+30000},"choose",async()=>reason!=="grant");assert.equal(r.state,"blocked");assert.equal(sent,0);
+ }
+});
+test("11G4R failed native selection press is uncertain and is never replayed",async()=>{
+ const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"};let sent=0;
+ const api={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async()=>[{frameId:0,result:{state:"choose_pointer",x:101,y:202}}]},debugger:{attach:async()=>{},detach:async()=>{},sendCommand:async()=>{sent++;throw Error("transport")}}};
+ const r=await nativeAdapter({chromeApi:api}).control(ctx,{deadline:Date.now()+30000},"choose");assert.deepEqual(r,{state:"blocked",reason:"create_input_uncertain"});assert.equal(sent,1);
 });

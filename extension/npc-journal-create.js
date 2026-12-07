@@ -55,8 +55,8 @@ async function controlCreation(a,stage){
    if(Math.abs(x-owned.x)>1||Math.abs(y-owned.y)>1||!hit||(hit!==h&&!h.contains(hit)))return fail("parent_pointer_changed");
    return {state:"menu_pointer",x,y};
   }
-  if(stage==="choose"){
-   if(owned.chosen||dialogs.length)return fail("ui_busy");
+  if(stage==="choose"||stage==="choose_pointer"){
+   if(owned.chosen||dialogs.length||(stage==="choose"&&owned.selection)||(stage==="choose_pointer"&&!owned.selection))return fail("ui_busy");
    const labels=a.kind==="folder"?folderLabels:characterLabels;
    let found=false;
    for(let n=0;n<10&&Date.now()<a.deadline;n++){
@@ -74,11 +74,19 @@ async function controlCreation(a,stage){
      const groups=[folderLabels,characterLabels,handoutLabels].map(ls=>items.filter(e=>ls.includes(text(e))).length);
      if(groups.some(n=>n>1)||nodes.length>1)return fail("create_control_ambiguous");
      if(groups.every(n=>n===1)&&nodes.length===1){
+      const node=nodes[0],r=node.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2,hit=document.elementFromPoint(x,y);
+      if(!Number.isFinite(x)||!Number.isFinite(y)||r.right<=r.left||r.bottom<=r.top||!hit||(hit!==node&&!node.contains(hit)))return fail("create_control_obstructed");
+      if(stage==="choose"){
+       owned.selection={menu,node,x,y,kind:a.kind};return {state:"choose_pointer",x,y};
+      }
+      const selected=owned.selection;
+      if(selected.menu!==menu||selected.node!==node||selected.kind!==a.kind||selected.x!==x||selected.y!==y)return fail("create_pointer_changed");
+      // Reserve before dispatch; never select twice even if CDP fails.
       owned.chosen=true;
-      if(!click(nodes[0]))return fail("create_control_obstructed");
-      return {state:"create_dispatched"};
+      return {state:"choose_pointer",x,y};
      }
     }
+    if(stage==="choose_pointer")return fail("create_pointer_changed");
     await new Promise(r=>setTimeout(r,120));
    }
    return fail(found?"create_control_unverified":"context_menu_missing");
@@ -168,7 +176,7 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    arg={nonce:c.requestId,rootId:session.rootId,parentFolderId:q.parentFolderId,kind:q.kind,name:q.name,deadline:c.expiresAt};
    const findNew=async()=>{const p=await guard(),found=direct(p,q).filter(x=>!prior.has(x.id));if(found.length>1)throw Error("multiple_new_entries");return found[0]??null};
    const assertNew=async id=>{const e=await findNew();if(!e||e.id!==id)throw Error("new_entry_changed");return e};
-   const step=async(stage,newId=null)=>{lastStage=stage;if(newId)await assertNew(newId);else await guard();const r=await adapter.control(session.context,{...arg,newId},stage);if(r?.state==="blocked"||!r)throw Error(r?.reason??"native_control_unverified");return r.state};
+   const step=async(stage,newId=null)=>{lastStage=stage;if(newId)await assertNew(newId);else await guard();const r=await adapter.control(session.context,{...arg,newId},stage,stage==="choose"?async()=>{await guard();return true}:undefined);if(r?.state==="blocked"||!r)throw Error(r?.reason??"native_control_unverified");return r.state};
    // Hold the durable flight from the first native UI action. A partial
    // mouse dispatch may leave a contextual menu open even without creation.
    await guard();
@@ -225,6 +233,25 @@ function nativeAdapter({chromeApi,reader,identity,observeNaming=null,evidenceTim
  const inject=async(ctx,func,args,frameId=0)=>{const t=await chromeApi.tabs.get(ctx.tabId);if(!t.active||t.windowId!==ctx.windowId||t.url!==ctx.url)return null;const r=await chromeApi.scripting.executeScript({target:{tabId:ctx.tabId,frameIds:[frameId]},func,args});return r.length===1&&r[0].frameId===frameId?r[0].result:null};
  return {
   control:async(ctx,a,s,beforeInput=async()=>true)=>{
+   if(s==="choose"){
+    const target={tabId:ctx.tabId};let attached=false,inputStarted=false;
+    const blocked=reason=>({state:"blocked",reason});
+    const current=async()=>{const t=await chromeApi.tabs.get(ctx.tabId);return t.active&&t.windowId===ctx.windowId&&t.url===ctx.url&&await chromeApi.permissions.contains({permissions:["debugger"]})&&(await chromeApi.windows.get(ctx.windowId)).focused};
+    try{
+     // Do not refocus or move the cursor while the contextual menu is open.
+     if(!await current())return blocked("create_context_changed");
+     const p=await inject(ctx,controlCreation,[a,"choose"]);if(p?.state!=="choose_pointer"||!Number.isFinite(p.x)||!Number.isFinite(p.y))return blocked(p?.reason??"create_control_unverified");
+     await chromeApi.debugger.attach(target,"1.3");attached=true;
+     if(!await beforeInput()||!await current()||Date.now()>=a.deadline)return blocked("create_context_changed");
+     const again=await inject(ctx,controlCreation,[a,"choose_pointer"]);if(again?.state!=="choose_pointer"||again.x!==p.x||again.y!==p.y)return blocked(again?.reason??"create_pointer_changed");
+     if(!await current()||Date.now()>=a.deadline)return blocked("create_context_changed");
+     inputStarted=true;
+     await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mousePressed",x:p.x,y:p.y,button:"left",buttons:1,clickCount:1});
+     await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mouseReleased",x:p.x,y:p.y,button:"left",buttons:0,clickCount:1});
+     return {state:"create_dispatched"};
+    }catch{return blocked(inputStarted?"create_input_uncertain":"create_preflight_failed")}
+    finally{if(attached)try{await chromeApi.debugger.detach(target)}catch{}}
+   }
    if(s!=="menu")return inject(ctx,controlCreation,[a,s]);
    const target={tabId:ctx.tabId};let attached=false,inputStarted=false;
    const blocked=reason=>({state:"blocked",reason,...(!inputStarted?{preInput:true}:{})});
