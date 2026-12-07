@@ -23,3 +23,14 @@ test("11G4P retained evidence works without original browser context, without an
  const policy={flight:async()=>({kind:"journal_creation",phase:"input_possible"}),readCreationEvidence:async()=>evidence,pendingNamingContext:async()=>{throw Error("must not inspect live page")}};
  assert.deepEqual(await createDiagnostic({chromeApi:{},policy})(),evidence);
 });
+
+test("11G5A9 retained mode failure inspects exact checkpoint iframe without clicks or clearing the flight",async()=>{
+ const stored={state:"naming_evidence_retained",requestId:"pending",evidence:{failure:{report:{stage:"mode"}}}},ctx={rootId:"root",requestId:"pending",context:{tabId:1,windowId:2,url:"https://app.roll20.net/editor/"}},i={campaignId:"21274538",characterId:"new",characterName:"Final",frameId:4,frameName:"frame",sheetMode:"pc"};
+ for(const changed of [false,true]){
+ let scans=0,injects=0;
+ const policy={flight:async()=>({kind:"journal_creation",phase:"input_possible"}),readCreationEvidence:async()=>stored,pendingNamingContext:async()=>ctx,partialStatus:async()=>({state:"npc_partial_ready",entryId:"new",name:"Final"}),pendingNamingCurrent:async()=>true};
+ const reader={scan:async()=>({resolved:{identity:{...i,frameId:++scans===2&&changed?5:4}}})},identity={targetMatches:(r,t)=>r.identity.characterId===t.characterId&&r.identity.campaignId===t.campaignId},modeInspector=()=>{};
+ const chromeApi={tabs:{get:async()=>({active:true,windowId:2,url:ctx.context.url})},scripting:{executeScript:async o=>{injects++;assert.deepEqual(o.target,{tabId:1,frameIds:[4]});assert.deepEqual(o.args,[i,true]);assert.equal(o.func,modeInspector);return [{frameId:4,result:{state:"npc_mode_diagnostic_observed"}}]}}};
+ const r=await createDiagnostic({chromeApi,policy,reader,identity,modeInspector})();assert.equal(r.modeDiagnostic.state,changed?"npc_mode_diagnostic_blocked":"npc_mode_diagnostic_observed");assert.equal(injects,1);
+ }
+});

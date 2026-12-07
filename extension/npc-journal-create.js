@@ -266,29 +266,46 @@ async function controlCreation(a,stage){
   return fail("stage");
  }catch{return fail("native_control_unverified")}
 }
-function chooseNpcMode(expected){
+function chooseNpcMode(expected,diagnostic=false){
+ const fail=reason=>diagnostic?{state:"npc_mode_diagnostic_blocked",reason}:false;
  try{
   const visible=e=>!!(e?.isConnected&&e.getClientRects().length&&getComputedStyle(e).visibility==="visible"&&getComputedStyle(e).display!=="none");
   const roots=Array.from(document.querySelectorAll(".charsheet")).filter(visible);
-  if(roots.length!==1)return false;const r=roots[0],owner=r.closest("[data-characterid],[data-character-id]");
+  if(roots.length!==1)return fail("sheet_root_unverified");const r=roots[0],owner=r.closest("[data-characterid],[data-character-id]");
   const ids=[r,owner].filter(Boolean).flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);
-  if(ids.length?!ids.every(x=>x===expected.characterId):!expected.frameName||window.name!==expected.frameName)return false;
+  if(ids.length?!ids.every(x=>x===expected.characterId):!expected.frameName||window.name!==expected.frameName)return fail("sheet_identity_changed");
   const names=[...new Set(Array.from(r.querySelectorAll('[name="attr_character_name"]')).map(e=>String(e.value??"").trim()).filter(Boolean))];
-  if(names.length!==1||names[0]!==expected.characterName)return false;
-  // Initial Classic sheet launcher: observed exact label, within the verified sheet only.
-  // Never fall back to another control when a visible launcher is ambiguous or obstructed.
-  const launcher=Array.from(r.querySelectorAll("button")).filter(e=>visible(e)&&String(e.textContent??"").trim().replace(/\s+/g," ").toLowerCase()==="create an npc");
+  if(names.length!==1||names[0]!==expected.characterName)return fail("sheet_name_changed");
+  const clean=(v,n=120)=>String(v??"").trim().replace(/\s+/g," ").slice(0,n);
+  const label=e=>clean(e.tagName==="INPUT"?e.getAttribute("value"):e.textContent||e.getAttribute("aria-label")).toLowerCase();
+  const labels=new Set(["create an npc","use the charactermancer","edit sheet directly"]);
+  const selector='button,input[type="button"],input[type="submit"],[role="button"]';
+  const controls=[...new Set([...Array.from(r.querySelectorAll("button")),...Array.from(r.querySelectorAll(selector)),...Array.from(document.querySelectorAll(selector))])].filter(e=>visible(e)&&labels.has(label(e)));
+  const launcher=controls.filter(e=>label(e)==="create an npc");
+  const inside=e=>e.closest(".charsheet")===r;
+  const group=e=>{
+   for(let p=e.parentElement,n=0;p&&n<6&&p!==document.body&&p!==document.documentElement;p=p.parentElement,n++){
+    if(clean(p.textContent,501).length>500)continue;
+    if(!clean(p.textContent,501).toLowerCase().includes("how do you want to create this character?"))continue;
+    if([...labels].every(l=>controls.filter(c=>label(c)===l&&p.contains(c)).length===1))return p;
+   }return null;
+  };
+  const enabled=e=>!e.disabled&&e.getAttribute("aria-disabled")!=="true"&&!e.closest("[inert]");
+  const hitFor=e=>{const b=e.getBoundingClientRect(),x=(b.left+b.right)/2,y=(b.top+b.bottom)/2;return document.elementFromPoint(x,y)};
+  const describe=e=>({label:label(e),tag:clean(e.tagName,24),id:clean(e.id),classes:clean(typeof e.className==="string"?e.className:"",160),type:clean(e.getAttribute("type"),40),name:clean(e.getAttribute("name"),80),role:clean(e.getAttribute("role"),40),insideSheet:inside(e),initialChoiceGroup:!!group(e),enabled:enabled(e),hitVerified:(()=>{const h=hitFor(e);return h===e||!!h&&e.contains(h)})(),ancestors:(()=>{const a=[];for(let p=e.parentElement;p&&a.length<5&&p!==document.body;p=p.parentElement)a.push({tag:clean(p.tagName,24),id:clean(p.id),classes:clean(typeof p.className==="string"?p.className:"",160)});return a})()});
+  const markers=Array.from(r.querySelectorAll('input[name="attr_npc"]'));
+  if(diagnostic)return {state:"npc_mode_diagnostic_observed",identityMatched:true,frameId:expected.frameId,frameNameMatched:!!expected.frameName&&window.name===expected.frameName,sheetMode:expected.sheetMode,controls:controls.slice(0,12).map(describe),npcMarkers:markers.slice(0,8).map(e=>({type:clean(e.type,30),visible:visible(e),checked:!!e.checked,disabled:!!e.disabled,classes:clean(typeof e.className==="string"?e.className:"",160)}))};
   if(launcher.length){
-   if(launcher.length!==1)return false;const b=launcher[0];
-   if(b.disabled||b.getAttribute("aria-disabled")==="true"||b.closest("[inert]")||b.closest(".charsheet")!==r)return false;
+   if(launcher.length!==1)return false;const b=launcher[0],sheet=b.closest(".charsheet");
+   // Outside the root, require the exact three-choice initial prompt in the same verified iframe.
+   if(!enabled(b)||(!inside(b)&&(sheet||!group(b))))return false;
    b.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-   const rect=b.getBoundingClientRect(),hit=document.elementFromPoint((rect.left+rect.right)/2,(rect.top+rect.bottom)/2);
-   if(hit!==b&&!b.contains(hit))return false;
+   const hit=hitFor(b);if(hit!==b&&(!hit||!b.contains(hit)))return false;
    b.click();return true;
   }
-  const toggles=Array.from(r.querySelectorAll('input[name="attr_npc"]')).filter(e=>visible(e)&&!e.disabled&&!e.readOnly&&!e.closest("[inert]")&&(e.type==="checkbox"&&!e.checked&&e.value==="1"||e.type==="radio"&&e.value==="1"&&!e.checked));
-  if(toggles.length!==1)return false;const t=toggles[0];t.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});const b=t.getBoundingClientRect(),hit=document.elementFromPoint((b.left+b.right)/2,(b.top+b.bottom)/2);if(hit!==t)return false;t.click();return true;
- }catch{return false}
+  const toggles=markers.filter(e=>visible(e)&&!e.disabled&&!e.readOnly&&!e.closest("[inert]")&&(e.type==="checkbox"&&!e.checked&&e.value==="1"||e.type==="radio"&&e.value==="1"&&!e.checked));
+  if(toggles.length!==1)return false;const t=toggles[0];t.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});if(hitFor(t)!==t)return false;t.click();return true;
+ }catch{return fail("mode_inspection_failed")}
 }
 function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  const result=(c,data)=>({version:c.version,requestId:c.requestId,target:c.target,status:"ok",data,error:null});

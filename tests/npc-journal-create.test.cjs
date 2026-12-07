@@ -256,3 +256,21 @@ test("11G5A7 initial NPC launcher is scoped to exact sheet and refuses ambiguous
   try{assert.equal(chooseNpcMode({characterId:"new",characterName:"Final"}),why==="ok");assert.equal(clicks,why==="ok"?1:0)}finally{global.document=old.document;global.getComputedStyle=old.style}
  }
 });
+
+test("11G5A9 exact three-choice launcher outside charsheet is diagnosed passively and clicked only under verified identity",()=>{
+ const {chooseNpcMode}=require("../extension/npc-journal-create.js"),old={document:global.document,style:global.getComputedStyle,window:global.window};
+ for(const why of ["ok","noPrompt","missingPeer","duplicate","obstruction","foreign"]){
+  let clicks=0;
+  const visible={isConnected:true,getClientRects:()=>[{}]};
+  const root={...visible,closest:()=>null,getAttribute:k=>k==="data-characterid"?"new":null,querySelectorAll:q=>q==='[name="attr_character_name"]'?[{value:"Final"}]:[]};
+  const make=text=>({...visible,tagName:"BUTTON",textContent:text,getAttribute:()=>null,closest:q=>q===".charsheet"&&why==="foreign"?{}:null,scrollIntoView(){},getBoundingClientRect:()=>({left:0,right:100,top:0,bottom:40}),contains:()=>false,click(){clicks++}});
+  const b=make("Create an NPC"),a=make("Use the Charactermancer"),c=make("Edit sheet directly"),duplicate=make("Create an NPC");
+  const options=why==="missingPeer"?[a,b]:why==="duplicate"?[a,b,c,duplicate]:[a,b,c];
+  const g={tagName:"DIV",textContent:why==="noPrompt"?"Other dialog":"How do you want to create this character? Use the Charactermancer Create an NPC Edit sheet directly",contains:e=>options.includes(e)};
+  for(const e of options)e.parentElement=g;
+  global.window={name:"frame"};
+  global.document={body:{},documentElement:{},querySelectorAll:q=>q===".charsheet"?[root]:options,elementFromPoint:()=>why==="obstruction"?a:b};
+  global.getComputedStyle=()=>({visibility:"visible",display:"block"});
+  try{const d=chooseNpcMode({characterId:"new",characterName:"Final",frameId:4,frameName:"frame",sheetMode:"pc"},true);assert.equal(d.state,"npc_mode_diagnostic_observed");assert.equal(clicks,0);assert.equal(d.controls.find(x=>x.label==="create an npc").insideSheet,false);assert.equal(chooseNpcMode({characterId:"new",characterName:"Final"}),why==="ok");assert.equal(clicks,why==="ok"?1:0)}finally{global.document=old.document;global.getComputedStyle=old.style;global.window=old.window}
+ }
+});

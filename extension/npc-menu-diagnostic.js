@@ -90,14 +90,33 @@ function observeNaming(a){
   return {state:"naming_diagnostic_observed",requestId:a.requestId,rootId:a.rootId,parentFolderId:a.parentFolderId??a.rootId,directFolders:folders,directCharacters,visibleDialogs:dialogs,inlineInputs:inline,menuVisible:all(document,'#journalmenu.d20contextmenu').some(vis)};
  }catch{return blocked("inspection_failed")}
 }
-function createDiagnostic({chromeApi,policy,sleep=ms=>new Promise(r=>setTimeout(r,ms)),nonce=()=>crypto.randomUUID()}){
+function createDiagnostic({chromeApi,policy,reader=null,identity=null,modeInspector=null,sleep=ms=>new Promise(r=>setTimeout(r,ms)),nonce=()=>crypto.randomUUID()}){
  return async()=>{
   const pending=await policy.flight?.();
   if(pending){
    const blocked=reason=>({state:"naming_diagnostic_blocked",reason});
    if(pending.kind!=="journal_creation"||pending.phase!=="input_possible")return blocked("pending_not_creation_input");
    try{
-    const stored=await policy.readCreationEvidence?.();if(stored)return stored;
+    const stored=await policy.readCreationEvidence?.();
+    if(stored){
+     // The previous mode failure has a durable checkpoint. Inspect only that exact sheet's current frame.
+     if(stored.evidence?.failure?.report?.stage!=="mode"||!reader||!identity||!modeInspector)return stored;
+     const blockedMode=reason=>({...stored,modeDiagnostic:{state:"npc_mode_diagnostic_blocked",reason}});
+     try{
+      const a=await policy.pendingNamingContext(),p=await policy.partialStatus?.();
+      if(!a||p?.state!=="npc_partial_ready"||!p.entryId||!await policy.pendingNamingCurrent(a))return blockedMode("partial_scope_unverified");
+      const tabCurrent=async()=>{const t=await chromeApi.tabs.get(a.context.tabId);return t.active&&t.url===a.context.url&&t.windowId===a.context.windowId};
+      if(!await tabCurrent())return blockedMode("editor_context_changed");
+      const first=await reader.scan(a.context.tabId),i=first.resolved?.identity;
+      if(!identity.targetMatches(first.resolved,{campaignId:"21274538",characterId:p.entryId})||i.characterName!==p.name||i.frameId===0||!i.frameName)return blockedMode("sheet_identity_unverified");
+      if(!await policy.pendingNamingCurrent(a)||!await tabCurrent())return blockedMode("pending_scope_changed");
+      const result=await chromeApi.scripting.executeScript({target:{tabId:a.context.tabId,frameIds:[i.frameId]},func:modeInspector,args:[i,true]});
+      const second=await reader.scan(a.context.tabId),j=second.resolved?.identity;
+      if(!identity.targetMatches(second.resolved,{campaignId:"21274538",characterId:p.entryId})||j.characterName!==i.characterName||j.frameId!==i.frameId||j.frameName!==i.frameName||j.sheetMode!==i.sheetMode||!await policy.pendingNamingCurrent(a)||!await tabCurrent())return blockedMode("sheet_identity_changed");
+      if(result.length!==1||result[0].frameId!==i.frameId||!result[0].result)return blockedMode("frame_inspection_unavailable");
+      return {...stored,modeDiagnostic:result[0].result};
+     }catch{return blockedMode("mode_inspection_failed")}
+    }
     const a=await policy.pendingNamingContext();if(!a)return blocked("pending_scope_unverified");
     const t=await chromeApi.tabs.get(a.context.tabId);if(!t.active||t.url!==a.context.url||t.windowId!==a.context.windowId)return blocked("editor_context_changed");
     const r=await chromeApi.scripting.executeScript({target:{tabId:a.context.tabId,frameIds:[0]},world:"MAIN",func:observeNaming,args:[{rootId:a.rootId,requestId:a.requestId}]});

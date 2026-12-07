@@ -13,7 +13,7 @@ const buildNpc=PeruziniNpcBuild.createBuilder({writer:writeCommand,readCommand,b
 const manualExecute=PeruziniOperationRouter.createSheetExecutor({readCommand,writeCommand,batchCommand});
 const folderPolicy=PeruziniNpcFolderPolicy.createPolicy({chromeApi:chrome,enabled});
 const runGroup=PeruziniNpcGroup.createGroupRunner({policy:folderPolicy});
-const diagnoseMenu=PeruziniNpcMenuDiagnostic.createDiagnostic({chromeApi:chrome,policy:folderPolicy});
+const diagnoseMenu=PeruziniNpcMenuDiagnostic.createDiagnostic({chromeApi:chrome,policy:folderPolicy,reader:PeruziniPanelReader,identity:PeruziniIdentity,modeInspector:PeruziniNpcJournalCreate.chooseNpcMode});
 const createEntry=PeruziniNpcJournalCreate.createCreator({policy:folderPolicy,adapter:PeruziniNpcJournalCreate.nativeAdapter({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity,observeNaming:PeruziniNpcMenuDiagnostic.observeNaming,journalControl:PeruziniJournalNavigator.controlJournal})});
 journalController=PeruziniJournalBatch.createController({chromeApi:chrome,enabled,writer:writeCommand,manualExecute,folderPolicy,createEntry,buildNpc,runGroup,diagnoseMenu,navigatorFactory:(grantCurrent,scopeCheck,operationBudgetMs)=>PeruziniJournalNavigator.createNavigator({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity,enabled,grantCurrent,scopeCheck,operationBudgetMs})});
 const pump=PeruziniBridgePump.createPump({
