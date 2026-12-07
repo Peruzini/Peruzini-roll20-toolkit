@@ -220,7 +220,7 @@ function controlHpFrame(raw,mode){
    const matches=findTab(["attributes & abilities","atributos e habilidades","atributos & habilidades"]);
    if(matches.length!==1)return fail("hp_tab_unverified");
    if(selected(matches[0]))return fail("hp_tab_already_active");
-   owned.hpEdit={dialog:d,nav,nonce:a.nonce,before:h.before,after:h.after,max:h.max,row:null,current:null,maxInput:null,returned:false};
+   owned.hpEdit={dialog:d,nav,nonce:a.nonce,before:h.before,after:h.after,max:h.max,row:null,current:null,maxInput:null,stableSamples:0,sealed:false,point:null,returned:false};
    if(click(matches[0])!==true){delete owned.hpEdit;return fail("hp_tab_obstructed")}
    return {state:"hp_opened"};
   }
@@ -235,24 +235,39 @@ function controlHpFrame(raw,mode){
   const nativeInput=e=>{const xs=all(e,"input").filter(x=>["text","number"].includes(x.type)&&x.closest(".attrib")===row);return xs.length===1?xs[0]:null};
   const cur=nativeInput(cg),max=nativeInput(mg);
   if(!cur||!max||cur===max||!visible(cur)||!visible(max)||cur.disabled||cur.readOnly||cur.closest("[inert]")||max.value!==h.max)return fail("hp_controls_unverified");
-  if(op.row&&(op.row!==row||op.current!==cur||op.maxInput!==max))return fail("hp_control_replaced");
-  if(mode==="hp_prepare"){
+  const replaced=op.row!==row||op.current!==cur||op.maxInput!==max;
+  if(mode==="hp_prepare"||mode==="hp_reset"){
+   if(op.sealed)return fail("hp_already_sealed");
    if(cur.value!==h.before)return fail("hp_before_mismatch");
-   op.row=row;op.current=cur;op.maxInput=max;
-   cur.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
-  }else if(!op.row)return fail("hp_control_unbound");
+   if(replaced||mode==="hp_reset"){op.row=row;op.current=cur;op.maxInput=max;op.stableSamples=0;op.point=null;cur.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});}
+   if(mode==="hp_reset")return {state:"hp_reset"};
+  }else{
+   if(!op.row)return fail("hp_control_unbound");
+   if(replaced)return fail("hp_control_replaced");
+   if(mode!=="hp_seal"&&!op.sealed)return fail("hp_control_unsealed");
+  }
   if(mode==="hp_guard"){
    if(cur.value!==h.before&&cur.value!==h.after)return fail("hp_value_mismatch");
    return {state:"hp_guard"};
   }
   const expected=["hp_after","hp_committed","hp_return"].includes(mode)?h.after:h.before;
   if(cur.value!==expected)return fail("hp_value_mismatch");
-  if(mode==="hp_prepare"||mode==="hp_point"){
+  if(mode==="hp_prepare"||mode==="hp_point"||mode==="hp_seal"){
    const r=cur.getBoundingClientRect(),left=Math.max(0,r.left),right=Math.min(innerWidth,r.right),top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom);
    if(!(right>left&&bottom>top))return fail("hp_pointer_hidden");
    const x=(left+right)/2,y=(top+bottom)/2;
    if(document.elementFromPoint(x,y)!==cur)return fail("hp_pointer_obstructed");
-   return {state:"hp_point",x,y,width:innerWidth,height:innerHeight};
+   const point={x,y,width:innerWidth,height:innerHeight};
+   const samePoint=op.point&&Object.keys(point).every(k=>point[k]===op.point[k]);
+   if(mode==="hp_prepare"){
+    op.stableSamples=samePoint?op.stableSamples+1:1;op.point=point;
+    if(op.stableSamples<3)return {state:"waiting"};
+   }
+   if(mode==="hp_seal"){
+    if(op.sealed||op.stableSamples<3||!samePoint)return fail("hp_pointer_changed");
+    op.sealed=true;return {state:"hp_sealed",...point};
+   }
+   return {state:"hp_point",...point};
   }
   if(mode==="hp_focus"||mode==="hp_after"){
    if(document.activeElement!==cur)return fail("hp_focus_changed");
@@ -376,7 +391,7 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
    const hpCall=async mode=>{await guard();if(!inner)throw Error("hp_document_unverified");mark("dom_"+mode);const r=await chromeApi.scripting.executeScript({target:{tabId:debugTarget.tabId,documentIds:[inner.documentId]},func:controlHpFrame,args:[raw(),mode]});if(r.length!==1||r[0].frameId!==inner.frameId||r[0].documentId!==inner.documentId||!r[0].result)throw Error("hp_document_changed");const v=r[0].result;if(v.state==="blocked")throw Error(/^hp_[a-z_]{1,55}$/.test(v.reason)?v.reason:"hp_native_blocked");return v;};
    const expect=async(mode,state)=>{const v=await hpCall(mode);if(v.state!==state)throw Error("hp_"+mode.slice(3)+"_unverified");return v;};
    const mapped=async p=>{await guard();const v=await call("hp_map",token,null,doc,p);if(v.state!=="hp_mapped"||v.index!==index||!Number.isFinite(v.x)||!Number.isFinite(v.y))throw Error("hp_pointer_unverified");return v;};
-   const send=async(method,params)=>{await expect("hp_guard","hp_guard");return chromeApi.debugger.sendCommand(debugTarget,method,params);};
+   const send=async(method,params)=>{await expect("hp_guard","hp_guard");if(method==="Input.insertText")await expect("hp_focus","hp_focused");mark("hp_native_"+(method==="Input.insertText"?"insert":method==="Input.dispatchMouseEvent"?"pointer":"key"));return chromeApi.debugger.sendCommand(debugTarget,method,params);};
    const key=async(key,code,windowsVirtualKeyCode,modifiers=0)=>{await send("Input.dispatchKeyEvent",{type:"rawKeyDown",key,code,windowsVirtualKeyCode,modifiers});await send("Input.dispatchKeyEvent",{type:"keyUp",key,code,windowsVirtualKeyCode,modifiers});};
    try{
     index=await guard();
@@ -393,8 +408,14 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
     let p;
     for(let n=0;n<12&&clock()<deadline;n++){const v=await hpCall("hp_prepare");if(v.state==="hp_point"){p=v;break}if(v.state!=="waiting")throw Error("hp_prepare_unverified");await sleep(250);}
     if(!p||!Number.isFinite(p.x)||!Number.isFinite(p.y))throw Error("hp_prepare_timeout");
-    const firstPoint=await mapped(p);
+    // Debugger attach can provoke a rerender. Stabilize again after attach,
+    // without native input; seal the exact control only after three stable samples.
     await guard();await chromeApi.debugger.attach(debugTarget,"1.3");attached=true;
+    await expect("hp_reset","hp_reset");p=null;
+    for(let n=0;n<16&&clock()<deadline;n++){const v=await hpCall("hp_prepare");if(v.state==="hp_point"){p=v;break}if(v.state!=="waiting")throw Error("hp_prepare_unverified");await sleep(250);}
+    if(!p)throw Error("hp_prepare_timeout");
+    const firstPoint=await mapped(p),sealed=await expect("hp_seal","hp_sealed");
+    if(sealed.x!==p.x||sealed.y!==p.y||sealed.width!==p.width||sealed.height!==p.height)throw Error("hp_pointer_changed");
     const q=await expect("hp_point","hp_point"),topPoint=await mapped(q);if(q.x!==p.x||q.y!==p.y||topPoint.x!==firstPoint.x||topPoint.y!==firstPoint.y)throw Error("hp_pointer_changed");
     await send("Input.dispatchMouseEvent",{type:"mousePressed",x:topPoint.x,y:topPoint.y,button:"left",buttons:1,clickCount:1});
     const release=await mapped(await expect("hp_point","hp_point"));if(release.x!==topPoint.x||release.y!==topPoint.y)throw Error("hp_pointer_changed");

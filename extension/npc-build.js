@@ -2,11 +2,11 @@
 const api=typeof module!=="undefined"&&module.exports?require("./npc-build-contract.js"):root.PeruziniNpcBuildContract;
 const batch=typeof module!=="undefined"&&module.exports?require("./batch-contract.js"):root.PeruziniBatchContract;
 const val=v=>typeof v==="boolean"||typeof v==="string"?v:v&&typeof v.checked==="boolean"?v.checked:null;
-function createBuilder({writer,readCommand,batchCommand,clock=Date.now}){
+function createBuilder({writer,readCommand,batchCommand,clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  return async(c,guard,deadline=c.expiresAt,writeHp=null)=>{
   const base={version:c.version,requestId:c.requestId,target:c.target},error=e=>({...base,status:"error",data:null,error:e});
   if(!api.validBuildCommand(c,clock()))return error("npc_build_invalid");
-  const p=c.buildSpec,end=Math.min(c.expiresAt,deadline);let phase="preflight",changedScalars=0;const rows=[];
+  const p=c.buildSpec,end=Math.min(c.expiresAt,deadline);let phase="preflight",changedScalars=0,hpTransition=null;const rows=[];
   try{
    const session=await writer.sessionMarker(c.target);if(!session)throw Error("session_missing");
    const check=async()=>{if(clock()>=end||await writer.sessionMarker(c.target)!==session)throw Error("session_or_deadline");await guard();if(clock()>=end||await writer.sessionMarker(c.target)!==session)throw Error("session_or_deadline");};
@@ -64,10 +64,27 @@ function createBuilder({writer,readCommand,batchCommand,clock=Date.now}){
      await check();
      try{if(await writeHp({before,after,max},async()=>clock()<end&&await writer.sessionMarker(c.target)===session)!==true)throw Error("hp_native_failed");}
      catch(e){throw Error(/^hp_[a-z_]{1,55}$/.test(e?.message??"")?e.message:"hp_native_failed");}
-     await check();changedScalars++;
+     await check();changedScalars++;hpTransition={before,after,max};
     }
    }
-   phase="verify";const final=await read();
+   phase="verify";
+   // Only the previously observed old HP may be treated as a stale mirror.
+   // Read-only bounded convergence; never reissue native input or skip final validation.
+   if(hpTransition){
+    let consecutive=0;
+    for(let n=0;n<12;n++){
+     const observed=await read({section:"npcCombat",fields:["hp","hp_max"]});
+     const hp=getScalar(observed,"npcCombat","hp"),max=getScalar(observed,"npcCombat","hp_max");
+     if(max!==hpTransition.max)throw Error("hp_max_changed");
+     if(hp!==hpTransition.before&&hp!==hpTransition.after)throw Error("hp_readback_unexpected");
+     if(hp===hpTransition.after)consecutive++;else consecutive=0;
+     if(consecutive>=2)break;
+     if(n===11)throw Error("hp_readback_timeout");
+     await check();await sleep(350);await check();
+    }
+   }
+   const final=await read();
+   if(hpTransition&&getScalar(final,"npcCombat","hp_max")!==hpTransition.max)throw Error("hp_max_changed");
    for(const [section,keys] of Object.entries(api.scalarGroups))for(const k of keys)if(Object.hasOwn(p.fields,k)&&getScalar(final,section,k)!==p.fields[k])throw Error("scalar_readback_mismatch");
    for(const [i,r] of p.rows.entries()){const x=match(final,r);if(!x||x.rowId!==rows[i].rowId||!equal(beforeRow(r,x),r.fields))throw Error("row_readback_mismatch");}
    const data={stage:"native_npc_build_observed",outcome:"complete",persistenceConfirmed:false,scalarCount:Object.keys(p.fields).length,changedScalars,rows};
