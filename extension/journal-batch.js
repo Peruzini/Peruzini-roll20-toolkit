@@ -174,8 +174,9 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
  const approveFolder=async()=>{if(busy)return {state:"journal_blocked",reason:"busy"};busy=true;try{if(await get(KEY)||await flight())return {state:"journal_blocked",reason:"journal_active_or_recovery"};return await folderPolicy?.approve()??{state:"journal_blocked",reason:"folder_unavailable"}}finally{busy=false}};
  const revokeFolder=async()=>{if(!folderPolicy)return {state:"npc_folder_idle"};const r=await folderPolicy.revoke();if(active?.grant?.persistent)await writer.clear();return r};
  const approvePartial=async q=>{if(busy)return {state:"npc_partial_blocked",reason:"busy"};busy=true;try{if(await get(KEY)||await flight())return {state:"npc_partial_blocked",reason:"journal_active_or_recovery"};return await folderPolicy?.approvePartial(q)??{state:"npc_partial_blocked",reason:"folder_unavailable"}}finally{busy=false}};
+ const discardUncreatedPartial=async()=>{if(busy)return {state:"npc_partial_blocked",reason:"busy"};busy=true;try{if(await get(KEY)||await flight())return {state:"npc_partial_blocked",reason:"journal_active_or_recovery"};return await folderPolicy?.discardUncreatedPartial()??{state:"npc_partial_blocked",reason:"folder_unavailable"}}finally{busy=false}};
  const folderStatus=async()=>await folderPolicy?.status()??{state:"npc_folder_idle"};
- return {approve,cancel,execute,authorize,manualArm,status,recover,verifyInventoryResult,approveFolder,revokeFolder,folderStatus,menuDiagnostic,approvePartial};
+ return {approve,cancel,execute,authorize,manualArm,status,recover,verifyInventoryResult,approveFolder,revokeFolder,folderStatus,menuDiagnostic,approvePartial,discardUncreatedPartial};
 }
 const api={createController,allowed,KEY,INFLIGHT,DIAG};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniJournalBatch=api;
 })(globalThis);

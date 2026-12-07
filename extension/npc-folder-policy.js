@@ -164,7 +164,7 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  const savePartial=async r=>{await store.set({[PARTIAL]:r});return JSON.stringify(await partial())===JSON.stringify(r)};
  const beginPartial=async(a,requestId,q)=>{
   const f=await flight();if(await partial()||f?.requestId!==requestId||f.kind!=="journal_creation"||f.phase!=="input_possible"||q.kind!=="npc"||a.parentFolderId!==q.parentFolderId||!safeName(q.name)||!await creationSnapshot(a))return false;
-  return savePartial({grantId:a.grant.grantId,rootId:a.rootId,parentFolderId:q.parentFolderId,name:q.name,requestId,entryId:null,observedName:null});
+  return savePartial({grantId:a.grant.grantId,rootId:a.rootId,parentFolderId:q.parentFolderId,name:q.name,requestId,entryId:null,observedName:null,baseline:a.preview.members.filter(m=>m.folderId===q.parentFolderId).map(m=>m.characterId).sort()});
  };
  const checkpointPartial=async(a,requestId,q,e)=>{
   const f=await flight(),r=await partial();
@@ -199,6 +199,18 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
   const next={...q,grantId:g.grantId,rootId:g.rootId,requestId:nonce()};
   if(!await savePartial(next))return {state:"npc_partial_blocked",reason:"checkpoint_failed"};
   return {state:"npc_partial_approved",entryId:q.entryId,parentFolderId:q.parentFolderId,name:q.name};
+ };
+ // Clear only a locally confirmed *uncreated* intent, with unchanged
+ // direct-member set. Unknown/moved/created targets remain blocked.
+ const discardUncreatedPartial=async()=>{
+  const r=await partial(),g=await get();
+  if(!r||!g||r.grantId!==g.grantId||r.rootId!==g.rootId||r.entryId!==null||!Array.isArray(r.baseline)||await flight()||await groupFlight())return {state:"npc_partial_blocked",reason:"not_uncreated_intent"};
+  const s=await scan();if(!s||s.p.rootId!==r.rootId||s.p.collapsed.length||!s.p.folders.some(f=>f.folderId===r.parentFolderId)||!same(g,await get()))return {state:"npc_partial_blocked",reason:"scope_unverified"};
+  const ids=s.p.members.filter(m=>m.folderId===r.parentFolderId).map(m=>m.characterId).sort();
+  if(JSON.stringify(ids)!==JSON.stringify(r.baseline))return {state:"npc_partial_blocked",reason:"journal_changed"};
+  const check=await chromeApi.scripting.executeScript({target:{tabId:s.context.tabId,frameIds:[0]},func:()=>!Array.from(document.querySelectorAll(".ui-dialog,.swal2-popup.swal2-modal[role=\"dialog\"],#journalmenu.d20contextmenu")).some(d=>d.getClientRects().length&&getComputedStyle(d).visibility!=="hidden"&&getComputedStyle(d).display!=="none")});
+  if(check.length!==1||check[0].frameId!==0||check[0].result!==true||!same(g,await get())||JSON.stringify(await partial())!==JSON.stringify(r)||await flight()||await groupFlight())return {state:"npc_partial_blocked",reason:"ui_busy"};
+  await store.remove(PARTIAL);return await partial()?{state:"npc_partial_blocked",reason:"checkpoint_failed"}:{state:"npc_partial_discarded"};
  };
  const prepareCreation=async(q,deadline)=>{
   lastScopeReason="unclassified";
@@ -259,7 +271,7 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  const pendingNamingCurrent=async a=>{const f=await flight();return !!a&&f?.kind==="journal_creation"&&f.phase==="input_possible"&&f.requestId===a.requestId&&f.grantId===a.grant.grantId&&f.rootId===a.rootId&&JSON.stringify(f.context)===JSON.stringify(a.context)&&same(a.grant,await get())&&await access()};
  const diagnosticCurrent=async a=>!!a&&same(a.grant,await get())&&await access();
  const status=async()=>{const g=await get();return {state:g?"npc_folder_approved":"npc_folder_idle",folderName:FOLDER,...(g?{campaignId:g.campaignId,rootId:g.rootId,approvedAt:g.approvedAt}:{})}};
- return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation,groupFlight,prepareGroup,groupCurrent,beginGroup,checkpointGroup,clearGroup,diagnosticContext,diagnosticCurrent,scopeReason,markCreationInput,reconcilePrepared,pendingNamingContext,pendingNamingCurrent,recordCreationEvidence,readCreationEvidence,partial,beginPartial,checkpointPartial,resumePartial,finishPartial,approvePartial};
+ return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation,groupFlight,prepareGroup,groupCurrent,beginGroup,checkpointGroup,clearGroup,diagnosticContext,diagnosticCurrent,scopeReason,markCreationInput,reconcilePrepared,pendingNamingContext,pendingNamingCurrent,recordCreationEvidence,readCreationEvidence,partial,beginPartial,checkpointPartial,resumePartial,finishPartial,approvePartial,discardUncreatedPartial};
 }
 function validQuery(q){return !!q&&Object.keys(q).length===3&&Number.isSafeInteger(q.offset)&&q.offset>=0&&q.offset<=2000&&Number.isSafeInteger(q.limit)&&q.limit>=1&&q.limit<=100&&(q.snapshot===null||typeof q.snapshot==="string"&&/^[a-f0-9]{64}$/.test(q.snapshot));}
 const api={inspectRoot,validPreview,validGrant,validQuery,createPolicy,KEY,FLIGHT,GROUP,PARTIAL};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcFolderPolicy=api;
