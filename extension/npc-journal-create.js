@@ -327,7 +327,7 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    }
    entry=await findNew();if(entry?.id!==newId||entry.name!==q.name)throw Error("new_entry_unconfirmed");
    if(!await adapter.release(session.context,c.requestId))throw Error("release_unconfirmed");if(q.kind==="npc"&&!await policy.finishPartial(session,q,newId))throw Error("partial_clear_unconfirmed");if(await policy.clearFlight(c.requestId)===false)throw Error("flight_clear_unconfirmed");completed=true;
-   return result(c,{stage:resuming?"native_journal_recovery_observed":"native_journal_creation_observed",kind:q.kind,parentFolderId:q.parentFolderId,entryId:newId,name:q.name,npcModeConfirmed:q.kind==="npc",persistenceConfirmed:false});
+   return result(c,{stage:"native_journal_creation_observed",kind:q.kind,parentFolderId:q.parentFolderId,entryId:newId,name:q.name,npcModeConfirmed:q.kind==="npc",persistenceConfirmed:false});
   }catch(e){const reason=/^[a-z_]{1,64}$/.test(e?.message??"")?e.message:"native_creation_uncertain";if(attempted)evidenceSummary=await capture("failure",reason);return error(c,(attempted?"npc_create_uncertain:":"npc_create_blocked:")+reason+(evidenceSummary?":evidence_"+evidenceSummary:""));}
   finally{if(started&&!attempted&&!completed)await policy.clearFlight(c.requestId);}
  };
