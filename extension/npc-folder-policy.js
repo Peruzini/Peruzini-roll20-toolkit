@@ -267,7 +267,7 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  // Operation-local bounded evidence, available only while the matching grant
  // and uncertain creation flight remain current. No raw page or form values.
  const recordCreationEvidence=async(a,requestId,stage,report)=>{
-  const allowed=["after_choose","failure"];
+  const allowed=["after_choose","after_open","after_edit","edit_ready","failure"];
   if(!allowed.includes(stage)||!report||typeof report!=="object")return false;
   const lock=await flight();if(lock?.kind!=="journal_creation"||lock.phase!=="input_possible"||lock.requestId!==requestId||lock.grantId!==a.grant.grantId||!same(a.grant,await get())||!await access())return false;
   if(lock.context?.tabId!==a.context.tabId||lock.context?.windowId!==a.context.windowId||lock.context?.url!==a.context.url)return false;

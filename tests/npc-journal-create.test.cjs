@@ -13,6 +13,7 @@ function fixture(opts={}){
  const add=(kind,n)=>{if(kind==="folder")p.folders.push({folderId:newId,folderName:n,parentFolderId:"mission"});else{p.members.push({characterId:newId,characterName:n,folderId:"mission"});dialog="owned"}};
  const adapter={control:async(ctx,a,s)=>{
   calls.push(s);assert.equal(a.parentFolderId,"mission");assert.equal(ctx,context);
+  if(s==="npc_dialog_ready"){calls.pop();return {state:dialog==="owned"?"ready":dialog==="none"?"waiting":"blocked",reason:dialog==="foreign"?"foreign_dialog":undefined};}
   if(s==="resume")return {state:"resume_bound"};
   if(s==="open_new"){dialog="owned";return {state:"opened"};}
   if(s==="menu")return opts.preInput?{state:"blocked",reason:"window_not_focused",preInput:true}:opts.uncertainInput?{state:"blocked",reason:"context_menu_input_failed"}:{state:"menu_requested"};
@@ -23,11 +24,12 @@ function fixture(opts={}){
    if(opts.revoke)revoked=true;
    return {state:"create_dispatched"};
   }
-  if(s==="name"){if(opts.nameBlocked)return {state:"blocked",reason:"folder_dialog_unverified"};if(a.newId===null){assert.equal(a.kind,"folder");add("folder",a.name);}else{assert.equal(a.newId,newId);const e=a.kind==="folder"?p.folders.find(x=>x.folderId===newId):p.members.find(x=>x.characterId===newId);e[a.kind==="folder"?"folderName":"characterName"]=a.name;}name=a.name;return {state:"name_dispatched"};}
+  if(s==="edit"){if(opts.editGone)dialog="none";else dialog="owned";return {state:"edit_dispatched"};}
+  if(s==="name"){if(opts.editGone&&!calls.includes("edit"))return {state:"blocked",reason:"name_control_unverified"};if(opts.nameBlocked)return {state:"blocked",reason:"folder_dialog_unverified"};if(a.newId===null){assert.equal(a.kind,"folder");add("folder",a.name);}else{assert.equal(a.newId,newId);const e=a.kind==="folder"?p.folders.find(x=>x.folderId===newId):p.members.find(x=>x.characterId===newId);e[a.kind==="folder"?"folderName":"characterName"]=a.name;}name=a.name;return {state:"name_dispatched"};}
   if(s==="close"){assert.equal(a.newId,newId);dialog="none";return {state:"close_dispatched"};}
   if(s==="sheet")return {state:"sheet_dispatched"};
   throw Error("unexpected_step");
- },dialog:async()=>dialog,identity:async(_c,id,n)=>{assert.equal(id,newId);return name===n?{characterId:id,characterName:n,sheetMode:mode,frameId:4,frameName:"new-frame"}:null},mode:async(_c,i)=>{calls.push("mode");assert.equal(i.characterId,newId);if(opts.modeBlocked)return false;mode="npc";return true},release:async()=>true,...(opts.evidence?{evidence:async()=>({state:"naming_diagnostic_observed",visibleDialogs:[]})}:{})};
+ },openJournal:async(_ctx,a,guard)=>{calls.push("open_new");assert.equal(a.newId,newId);await guard();dialog=opts.openFail?"none":"owned";return {state:opts.openFail?"blocked":"ready",reason:opts.openFail?"journal_claim_timeout":undefined};},dialog:async()=>dialog,identity:async(_c,id,n)=>{assert.equal(id,newId);return name===n?{characterId:id,characterName:n,sheetMode:mode,frameId:4,frameName:"new-frame"}:null},mode:async(_c,i)=>{calls.push("mode");assert.equal(i.characterId,newId);if(opts.modeBlocked)return false;mode="npc";return true},release:async()=>true,...(opts.evidence?{evidence:async()=>({state:"naming_diagnostic_observed",visibleDialogs:[]})}:{})};
  return {run:createCreator({policy,adapter,clock:()=>1000,sleep:async()=>{}}),calls,flight:()=>flight,p,evidence,partial:()=>partial};
 }
 test("11D validates kind, exact parent and bounded name",()=>{assert.ok(validSpec(spec));for(const q of [{...spec,kind:"pc"},{...spec,name:" x "},{...spec,parentFolderId:"../other"},{...spec,extra:true}])assert.equal(validSpec(q),false);});
@@ -183,3 +185,18 @@ test("11G4W NPC creation failure captures exact stage and retains lock",async()=
 
 test("11G4Z recovers the exact existing NPC ID without Add Character",async()=>{const f=fixture({partial:{entryId:"new",observedName:"Placeholder",name:spec.name}}),r=await f.run(cmd);assert.equal(r.status,"ok");assert.equal(r.data.stage,"native_journal_creation_observed");assert.equal(r.data.entryId,"new");assert.deepEqual(f.calls,["resume","open_new","name","mode","close"]);assert.equal(f.p.members.length,2);assert.equal(f.partial(),null);assert.equal(f.flight(),false);});
 test("11G4Z failed conversion preserves observed ID, and unknown partial blocks new creation",async()=>{const f=fixture({modeBlocked:true}),r=await f.run(cmd);assert.equal(r.status,"error");assert.equal(f.partial().entryId,"new");assert.equal(f.flight(),true);const g=fixture({partial:{entryId:null,name:spec.name}}),x=await g.run(cmd);assert.equal(x.error,"npc_partial_unresolved");assert.deepEqual(g.calls,[]);});
+
+test("11G5A3 recovered NPC uses verified Journal navigation, never reopens on claim timeout",async()=>{
+ const f=fixture({partial:{entryId:"new",observedName:"Placeholder",name:spec.name},openFail:true,evidence:true}),r=await f.run(cmd);
+ assert.equal(r.error,"npc_create_uncertain:journal_claim_timeout:evidence_captured");assert.deepEqual(f.calls,["resume","open_new"]);assert.equal(f.partial().entryId,"new");assert.equal(f.flight(),true);assert.equal(f.evidence.at(-1).r.stage,"open");
+});
+test("11G5A3 waits after Edit before naming and captures the exact failing stage",async()=>{
+ const f=fixture({partial:{entryId:"new",observedName:"Placeholder",name:spec.name},editGone:true,evidence:true}),r=await f.run(cmd);
+ assert.equal(r.error,"npc_create_uncertain:npc_dialog_timeout:evidence_captured");assert.deepEqual(f.calls,["resume","open_new","name","edit"]);assert.deepEqual(f.evidence.map(e=>[e.stage,e.r.stage]),[["after_open","open_settle"],["after_edit","after_edit"],["failure","edit_settle"]]);assert.equal(f.partial().entryId,"new");assert.equal(f.flight(),true);
+});
+test("11G5A3 native adapter reuses exact opener and bounded claim/settle protocol",async()=>{
+ const {nativeAdapter}=require("../extension/npc-journal-create.js"),{controlJournal}=require("../extension/journal-navigator.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},calls=[];let claims=0,settles=0;
+ const api={tabs:{get:async()=>({...ctx,active:true})},scripting:{executeScript:async o=>{assert.equal(o.func,controlJournal);const [raw,mode]=o.args,a=JSON.parse(raw);assert.equal(a.characterId,"new");assert.equal(a.characterName,"Placeholder");assert.equal(a.folderId,"mission");calls.push(mode);return [{frameId:0,result:{state:mode==="open"?"dispatched":mode==="claim"?++claims===3?"claimed":"waiting":mode==="settle"?++settles===3?"ready":"waiting":"ready"}}]}}};
+ const r=await nativeAdapter({chromeApi:api,journalControl:controlJournal,sleep:async()=>{}}).openJournal(ctx,{parentFolderId:"mission",newId:"new",observedName:"Placeholder",nonce:"op",deadline:Date.now()+30000},async()=>true);
+ assert.equal(r.state,"ready");assert.deepEqual(calls,["idle","open","claim","claim","claim","settle","settle","settle","verify"]);
+});

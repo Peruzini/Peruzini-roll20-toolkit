@@ -68,7 +68,14 @@ function observeNaming(a){
   const ds=all(document,'.ui-dialog,[role="dialog"],dialog,.modal').filter(vis);
   const unique=ds.filter(e=>!ds.some(x=>x!==e&&x.contains(e)));
   const dialogs=unique.slice(0,12).map(d=>{
-   if(d.matches('[data-characterid],[data-character-id]')||d.querySelector('[data-characterid],[data-character-id],.charsheet,iframe,[contenteditable="true"]'))return {excluded:true};
+   if(d.matches('[data-characterid],[data-character-id]')||d.querySelector('[data-characterid],[data-character-id],.charsheet,iframe,[contenteditable="true"]')){
+    const ids=[d,...all(d,'[data-characterid],[data-character-id]')].flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);
+    if(!a.newId||!ids.length||ids.some(x=>x!==a.newId)||!all(parent,"[data-itemid]").some(e=>e.getAttribute("data-itemid")===a.newId&&e.closest("[data-globalfolderid]")===parent&&e.classList.contains("character")))return {excluded:true};
+    const controls=all(d,'button,a,input[type="submit"],[role="tab"]').filter(vis);
+    const captions=new Set(["edit","editar","save","save changes","salvar","salvar alterações","character sheet","ficha de personagem","cancel","cancelar","close","fechar"]);
+    const label=e=>{const v=clean(e.textContent||e.getAttribute("value")||e.getAttribute("aria-label"),60);return captions.has(v.toLowerCase())?v:""};
+    return {targetMatched:true,classes:clean(d.className,160),inputs:all(d,'input[type="text"],input:not([type])').filter(vis).slice(0,12).map(desc),buttons:controls.filter(e=>label(e)).slice(0,16).map(e=>({...desc(e),label:label(e)})),visibleFrames:all(d,"iframe").filter(vis).length};
+   }
    const fields=all(d,'input[type="text"],input:not([type])').filter(vis);
    const titles=all(d,'.ui-dialog-title,.modal-title,.swal2-title,[data-dialog-title]').filter(vis);
    const title=titles.length===1?clean(titles[0].textContent):"";

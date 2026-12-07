@@ -147,6 +147,19 @@ async function controlCreation(a,stage){
   }
   if(!owned.chosen)return fail("creation_not_dispatched");
   const exactDialog=d=>{const ids=[d,...all(d,"[data-characterid],[data-character-id]").filter(e=>e.closest(".ui-dialog")===d)].flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);return ids.length>0&&ids.every(x=>x===a.newId)};
+  if(stage==="npc_dialog_ready"){
+   if(a.kind!=="npc"||!a.newId||swals().length)return fail("new_dialog_unverified");
+   if(dialogs.length===0){owned.readySamples=0;return {state:"waiting"};}
+   if(dialogs.length!==1||!exactDialog(dialogs[0]))return fail("foreign_dialog");
+   const d=dialogs[0];
+   if(owned.dialog&&owned.dialog!==d){
+    if(visible(owned.dialog)||!owned.transition)return fail("dialog_replaced");
+    owned.readySamples=0;
+   }
+   owned.dialog=d;owned.readySamples=(owned.readySamples??0)+1;
+   if(owned.readySamples>=3){owned.transition=false;return {state:"ready"};}
+   return {state:"waiting"};
+  }
   if(stage==="open_new"){
    if(a.kind!=="npc"||!a.newId||dialogs.length)return fail("open_scope");
    const rows=all(parent,"[data-itemid]").filter(e=>e.closest("[data-globalfolderid]")===parent&&e.getAttribute("data-itemid")===a.newId&&e.classList.contains("character"));
@@ -182,7 +195,7 @@ async function controlCreation(a,stage){
    if(owned.named)return fail("name_already_attempted");
    let container;
    if(a.kind==="npc"){
-    if(!a.newId||dialogs.length!==1||!exactDialog(dialogs[0]))return fail("new_dialog_unverified");container=dialogs[0];
+    if(!a.newId||dialogs.length!==1||!exactDialog(dialogs[0])||owned.dialog!==dialogs[0]||owned.readySamples<3)return fail("new_dialog_unverified");container=dialogs[0];
    }else if(a.newId){
     const rows=folders.filter(e=>e.getAttribute("data-globalfolderid")===a.newId&&e.parentElement?.parentElement===parent);
     if(rows.length!==1||dialogs.length)return fail("new_folder_control");container=rows[0];
@@ -200,15 +213,16 @@ async function controlCreation(a,stage){
    input.focus();if(document.activeElement!==input)return fail("name_focus");
    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,a.name);
    input.dispatchEvent(new Event("input",{bubbles:true}));input.dispatchEvent(new Event("change",{bubbles:true}));
+   if(a.kind==="npc"){owned.transition=true;owned.readySamples=0;}
    if(input.value!==a.name||!click(saves[0]))return fail("name_commit_uncertain");
    return {state:"name_dispatched"};
   }
-  if(a.kind!=="npc"||!a.newId||dialogs.length!==1||!exactDialog(dialogs[0]))return fail("new_dialog_unverified");
+  if(a.kind!=="npc"||!a.newId||dialogs.length!==1||!exactDialog(dialogs[0])||owned.dialog!==dialogs[0]||owned.readySamples<3)return fail("new_dialog_unverified");
   const d=dialogs[0],controls=all(d,'button,a,[role="tab"]').filter(e=>e.closest(".ui-dialog")===d&&enabled(e));
   if(stage==="edit"){
    if(owned.edited)return fail("edit_already_attempted");
    const edits=controls.filter(e=>["edit","editar"].includes(text(e)));if(edits.length!==1)return fail("edit_control_unverified");
-   owned.edited=true;return click(edits[0])?{state:"edit_dispatched"}:fail("edit_obstructed");
+   owned.edited=true;owned.transition=true;owned.readySamples=0;return click(edits[0])?{state:"edit_dispatched"}:fail("edit_obstructed");
   }
   if(stage==="sheet"){
    if(owned.sheet)return fail("sheet_already_attempted");
@@ -300,28 +314,50 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    if(q.kind==="npc"&&!await policy.checkpointPartial(session,c.requestId,q,entry))throw Error("partial_checkpoint_failed");
    }
    const newId=entry.id;
+   const waitDialog=async stage=>{
+    lastStage=stage;
+    for(let n=0;n<24&&clock()<c.expiresAt;n++){
+     await assertNew(newId);
+     const r=await adapter.control(session.context,{...arg,newId},"npc_dialog_ready");
+     if(r?.state==="ready")return;
+     if(r?.state!=="waiting")throw Error(r?.reason??"new_dialog_unverified");
+     await sleep(250);
+    }throw Error("npc_dialog_timeout");
+   };
    if(q.kind==="npc"){
-    // Only the newly observed ID may be opened, renamed, or converted.
-    let state=await adapter.dialog(session.context,newId);
-    if(state==="none"){await step("open_new",newId);await sleep(250);state=await adapter.dialog(session.context,newId);}
-    if(state!=="owned")throw Error("new_dialog_unverified");
+    arg.newId=newId;
+    lastStage="open";
+    await assertNew(newId);
+    const state=await adapter.dialog(session.context,newId);
+    if(state==="none"){
+     // Reuse the same exact row opener and claim/settle protocol as the
+     // homologated Journal navigator. Never reopen on timeout.
+     const r=await adapter.openJournal(session.context,{...arg,observedName:entry.name},()=>assertNew(newId));
+     if(r?.state!=="ready")throw Error(r?.reason??"new_dialog_unverified");
+    }else if(state!=="owned")throw Error("foreign_dialog");
+    await waitDialog("open_settle");
+    await capture("after_open");
    }
    if(entry.name!==q.name){
     if(q.kind==="npc"){
-     lastStage="name";await assertNew(newId);let named=await adapter.control(session.context,{...arg,newId},"name");
-     if(named?.state==="blocked"&&named.reason==="name_control_unverified"){await step("edit",newId);await sleep(250);await step("name",newId);}
+     await waitDialog("before_name");lastStage="name";await assertNew(newId);let named=await adapter.control(session.context,{...arg,newId},"name");
+     if(named?.state==="blocked"&&named.reason==="name_control_unverified"){
+      await step("edit",newId);lastStage="after_edit";await capture("after_edit");
+      await waitDialog("edit_settle");await capture("edit_ready");
+      await step("name",newId);
+     }
      else if(named?.state!=="name_dispatched")throw Error(named?.reason??"name_commit_uncertain");
     }else await step("name",newId);
     for(let n=0;n<12;n++){entry=await findNew();if(entry?.id===newId&&entry.name===q.name)break;await sleep(200);}
    }
    if(entry?.id!==newId||entry.name!==q.name)throw Error("name_unconfirmed");
    if(q.kind==="npc"){
-    lastStage="identity";await assertNew(newId);let observed=await adapter.identity(session.context,newId,q.name);
+    await waitDialog("after_name");lastStage="identity";await assertNew(newId);let observed=await adapter.identity(session.context,newId,q.name);
     if(!observed){await step("sheet",newId);for(let n=0;n<12&&!observed;n++){await guard();observed=await adapter.identity(session.context,newId,q.name);if(!observed)await sleep(200);}}
     if(!observed)throw Error("new_identity_unverified");
     if(observed.sheetMode==="pc"){lastStage="mode";await assertNew(newId);const current=await adapter.identity(session.context,newId,q.name);if(!current||current.sheetMode!=="pc"||current.characterId!==newId||current.frameId!==observed.frameId||current.frameName!==observed.frameName)throw Error("new_identity_changed");if(!await adapter.mode(session.context,current))throw Error("npc_mode_control_unverified");for(let n=0;n<12;n++){await guard();observed=await adapter.identity(session.context,newId,q.name);if(observed?.sheetMode==="npc")break;await sleep(200);}}
     if(observed?.sheetMode!=="npc")throw Error("npc_mode_unconfirmed");
-    await step("close",newId);for(let n=0;n<12;n++){await guard();if(await adapter.dialog(session.context,newId)==="none")break;await sleep(200);}
+    await waitDialog("before_close");await step("close",newId);for(let n=0;n<12;n++){await guard();if(await adapter.dialog(session.context,newId)==="none")break;await sleep(200);}
     if(await adapter.dialog(session.context,newId)!=="none")throw Error("close_unconfirmed");
    }
    entry=await findNew();if(entry?.id!==newId||entry.name!==q.name)throw Error("new_entry_unconfirmed");
@@ -331,7 +367,7 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
   finally{if(started&&!attempted&&!completed)await policy.clearFlight(c.requestId);}
  };
 }
-function nativeAdapter({chromeApi,reader,identity,observeNaming=null,evidenceTimeoutMs=1800}){
+function nativeAdapter({chromeApi,reader,identity,observeNaming=null,journalControl=null,evidenceTimeoutMs=1800,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  const inject=async(ctx,func,args,frameId=0)=>{const t=await chromeApi.tabs.get(ctx.tabId);if(!t.active||t.windowId!==ctx.windowId||t.url!==ctx.url)return null;const r=await chromeApi.scripting.executeScript({target:{tabId:ctx.tabId,frameIds:[frameId]},func,args});return r.length===1&&r[0].frameId===frameId?r[0].result:null};
  return {
   control:async(ctx,a,s,beforeInput=async()=>true)=>{
@@ -411,17 +447,34 @@ function nativeAdapter({chromeApi,reader,identity,observeNaming=null,evidenceTim
    finally{if(attached)try{await chromeApi.debugger.detach(target)}catch{}}
 
   },
+  openJournal:async(ctx,a,guard)=>{
+   if(!journalControl||!a.newId||!a.observedName)return {state:"blocked",reason:"journal_opener_missing"};
+   const raw=JSON.stringify({folderId:a.parentFolderId,characterId:a.newId,characterName:a.observedName,nonce:a.nonce,deadline:a.deadline});
+   const call=async mode=>{if(Date.now()>=a.deadline||!await guard())return {state:"blocked",reason:"scope_changed"};return await inject(ctx,journalControl,[raw,mode])??{state:"blocked",reason:"journal_frame_unverified"}};
+   try{
+    let r=await call("idle");if(r.state!=="ready")return r;
+    r=await call("open");if(r.state!=="dispatched")return r;
+    for(const [mode,expected] of [["claim","claimed"],["settle","ready"]]){
+     let ok=false;
+     for(let n=0;n<24&&Date.now()<a.deadline;n++){
+      r=await call(mode);if(r.state===expected){ok=true;break}if(r.state!=="waiting")return r;await sleep(250);
+     }
+     if(!ok)return {state:"blocked",reason:"journal_"+mode+"_timeout"};
+    }
+    return await call("verify");
+   }catch{return {state:"blocked",reason:"journal_open_uncertain"}}
+  },
   evidence:async(ctx,a)=>{
    if(!observeNaming)return null;let timer;
    try{const t=await chromeApi.tabs.get(ctx.tabId);if(!t.active||t.windowId!==ctx.windowId||t.url!==ctx.url)return {state:"capture_context_changed"};
-    const read=chromeApi.scripting.executeScript({target:{tabId:ctx.tabId,frameIds:[0]},world:"MAIN",func:observeNaming,args:[{rootId:a.rootId,parentFolderId:a.parentFolderId,requestId:a.nonce}]}).then(r=>r.length===1&&r[0].frameId===0?r[0].result:{state:"capture_unavailable"},()=>({state:"capture_unavailable"}));
+    const read=chromeApi.scripting.executeScript({target:{tabId:ctx.tabId,frameIds:[0]},world:"MAIN",func:observeNaming,args:[{rootId:a.rootId,parentFolderId:a.parentFolderId,requestId:a.nonce,newId:a.newId??null}]}).then(r=>r.length===1&&r[0].frameId===0?r[0].result:{state:"capture_unavailable"},()=>({state:"capture_unavailable"}));
     return await Promise.race([read,new Promise(resolve=>{timer=setTimeout(()=>resolve({state:"capture_timeout"}),evidenceTimeoutMs)})]);
    }catch{return {state:"capture_unavailable"}}finally{clearTimeout(timer)}
   },
   dialog:(ctx,id)=>inject(ctx,id=>{const ds=Array.from(document.querySelectorAll(".ui-dialog")).filter(d=>d.getClientRects().length&&getComputedStyle(d).visibility==="visible"&&getComputedStyle(d).display!=="none");if(!ds.length)return "none";if(ds.length!==1)return "foreign";const d=ds[0],ids=[d,...Array.from(d.querySelectorAll("[data-characterid],[data-character-id]")).filter(e=>e.closest(".ui-dialog")===d)].flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);return ids.length&&ids.every(x=>x===id)?"owned":"foreign"},[id]),
   identity:async(ctx,id,name)=>{const s=await reader.scan(ctx.tabId),i=s.resolved?.identity;return identity.targetMatches(s.resolved,{campaignId:"21274538",characterId:id})&&i.characterName===name?i:null},
   mode:(ctx,i)=>inject(ctx,chooseNpcMode,[i],i.frameId),
-  release:(ctx,nonce)=>inject(ctx,nonce=>{const m=globalThis.__peruziniNpcCreate11D;if(m&&m.nonce!==nonce)return false;if(m){if(m.contextListener)document.removeEventListener("contextmenu",m.contextListener,true);delete globalThis.__peruziniNpcCreate11D;}return true},[nonce])
+  release:(ctx,nonce)=>inject(ctx,nonce=>{const m=globalThis.__peruziniNpcCreate11D;const j=globalThis.__peruziniJournalNavigator10B;if(m&&m.nonce!==nonce||j&&j.nonce!==nonce)return false;if(m){if(m.contextListener)document.removeEventListener("contextmenu",m.contextListener,true);delete globalThis.__peruziniNpcCreate11D;}if(j)delete globalThis.__peruziniJournalNavigator10B;return true},[nonce])
  };
 }
 const api={validSpec,createCreator,nativeAdapter,controlCreation,chooseNpcMode};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcJournalCreate=api;
