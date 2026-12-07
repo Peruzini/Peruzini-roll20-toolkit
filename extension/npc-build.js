@@ -3,7 +3,7 @@ const api=typeof module!=="undefined"&&module.exports?require("./npc-build-contr
 const batch=typeof module!=="undefined"&&module.exports?require("./batch-contract.js"):root.PeruziniBatchContract;
 const val=v=>typeof v==="boolean"||typeof v==="string"?v:v&&typeof v.checked==="boolean"?v.checked:null;
 function createBuilder({writer,readCommand,batchCommand,clock=Date.now}){
- return async(c,guard,deadline=c.expiresAt)=>{
+ return async(c,guard,deadline=c.expiresAt,writeHp=null)=>{
   const base={version:c.version,requestId:c.requestId,target:c.target},error=e=>({...base,status:"error",data:null,error:e});
   if(!api.validBuildCommand(c,clock()))return error("npc_build_invalid");
   const p=c.buildSpec,end=Math.min(c.expiresAt,deadline);let phase="preflight",changedScalars=0;const rows=[];
@@ -22,10 +22,16 @@ function createBuilder({writer,readCommand,batchCommand,clock=Date.now}){
    const first=await read();
    for(const [section,keys] of Object.entries(api.scalarGroups))for(const k of keys)if(Object.hasOwn(p.fields,k))getScalar(first,section,k);
    for(const r of p.rows){const x=match(first,r);if(x)beforeRow(r,x);}
+   if(Object.hasOwn(p.fields,"hp")){
+    const validHp=v=>typeof v==="string"&&/^-?\d{1,9}$/.test(v);
+    const before=getScalar(first,"npcCombat","hp"),max=Object.hasOwn(p.fields,"hp_max")?p.fields.hp_max:getScalar(first,"npcCombat","hp_max");
+    if(!validHp(p.fields.hp)||!(before===""||validHp(before))||!validHp(max))throw Error("hp_payload");
+    if(before!==p.fields.hp&&typeof writeHp!=="function")throw Error("hp_route_unavailable");
+   }
    // Dependencies: base abilities, challenge/profile, combat, saves, skills.
    // Read current values afresh after earlier stages can change derived fields.
    for(const [section,keys] of Object.entries(api.scalarGroups)){
-    const requested=keys.filter(k=>Object.hasOwn(p.fields,k));if(!requested.length)continue;
+    const requested=keys.filter(k=>k!=="hp"&&Object.hasOwn(p.fields,k));if(!requested.length)continue;
     phase="scalar_"+section.toLowerCase();
     const fresh=await read({section,fields:requested});
     const edits=requested.map(field=>({section:null,rowId:null,field,before:getScalar(fresh,section,field),after:p.fields[field]})).filter(e=>e.before!==e.after);
@@ -47,6 +53,20 @@ function createBuilder({writer,readCommand,batchCommand,clock=Date.now}){
     }
     rows.push({index,section:r.section,rowId,status});
    }
+   // HP Current lives in the native Attributes & Abilities dialog. Run it
+   // last: switching tabs may replace the sheet iframe and invalidate its write grant.
+   if(Object.hasOwn(p.fields,"hp")){
+    phase="scalar_npccombat";
+    const fresh=await read({section:"npcCombat",fields:["hp","hp_max"]});
+    const before=getScalar(fresh,"npcCombat","hp"),max=getScalar(fresh,"npcCombat","hp_max"),after=p.fields.hp;
+    if(before!==after){
+     if(typeof writeHp!=="function")throw Error("hp_route_unavailable");
+     await check();
+     try{if(await writeHp({before,after,max},async()=>clock()<end&&await writer.sessionMarker(c.target)===session)!==true)throw Error("hp_native_failed");}
+     catch(e){throw Error(/^hp_[a-z_]{1,55}$/.test(e?.message??"")?e.message:"hp_native_failed");}
+     await check();changedScalars++;
+    }
+   }
    phase="verify";const final=await read();
    for(const [section,keys] of Object.entries(api.scalarGroups))for(const k of keys)if(Object.hasOwn(p.fields,k)&&getScalar(final,section,k)!==p.fields[k])throw Error("scalar_readback_mismatch");
    for(const [i,r] of p.rows.entries()){const x=match(final,r);if(!x||x.rowId!==rows[i].rowId||!equal(beforeRow(r,x),r.fields))throw Error("row_readback_mismatch");}
@@ -55,7 +75,7 @@ function createBuilder({writer,readCommand,batchCommand,clock=Date.now}){
    return {...base,status:"ok",data,error:null};
   }catch(e){
    const known=["session_missing","session_or_deadline","npc_read_unverified","scalar_unobserved","row_anchor_unobserved","row_ambiguous","row_field_unobserved","scalar_write_failed","row_write_failed","row_write_unverified","scalar_readback_mismatch","row_readback_mismatch","result_unverified"];
-   return error("npc_build_"+phase+":"+(known.includes(e?.message)?e.message:"operation_interrupted"));
+   return error("npc_build_"+phase+":"+(known.includes(e?.message)||/^hp_[a-z_]{1,55}$/.test(e?.message??"")?e.message:"operation_interrupted"));
   }
  };
 }

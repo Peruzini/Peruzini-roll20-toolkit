@@ -111,6 +111,67 @@ function controlJournal(raw,mode){
   return report(owned.readySamples>=3?"ready":"waiting");
  }
  if(mode==="verify")return {state:"ready"};
+ if(mode.startsWith("hp_")){
+  // Only the existing hp row in the exact owned native character dialog.
+  // Never create an attribute or write Max; no synthetic value assignment.
+  const h=a.hp,integer=v=>typeof v==="string"&&/^-?\d{1,9}$/.test(v);
+  if(!h||!(h.before===""||integer(h.before))||!integer(h.after)||!integer(h.max)||h.before===h.after)return fail("hp_payload");
+  const scoped=(el,sel)=>all(el,sel).filter(e=>e.closest(".ui-dialog")===d);
+  const clean=v=>String(v??"").trim().toLowerCase().replace(/\s+/g," ");
+  const findTab=names=>{const candidates=scoped(d,'a,button,[role="tab"]').filter(e=>visible(e)&&!e.disabled&&e.getAttribute("aria-disabled")!=="true"&&!e.closest("[inert]")&&(names.includes(clean(e.textContent))||names.includes(clean(e.getAttribute("aria-label")))));return candidates.filter(e=>!candidates.some(c=>c!==e&&e.contains(c)));};
+  const exactChild=(e,cls)=>{const xs=Array.from(e.children).filter(x=>x.classList.contains(cls));return xs.length===1?xs[0]:null};
+  const selected=e=>e?.getAttribute("aria-selected")==="true"||e?.parentElement?.getAttribute("aria-selected")==="true"||e?.parentElement?.classList.contains("active")||e?.classList.contains("active");
+  if(mode==="hp_open"){
+   if(owned.hpEdit)return fail("hp_already_open");
+   const tabs=findTab(["attributes & abilities","atributos e habilidades","atributos & habilidades"]);
+   if(tabs.length!==1)return fail("hp_tab_unverified");
+   if(selected(tabs[0]))return fail("hp_tab_already_active");
+   owned.hpEdit={before:h.before,after:h.after,max:h.max,row:null,current:null,maxInput:null,returned:false};
+   if(click(tabs[0])!==true){delete owned.hpEdit;return fail("hp_tab_obstructed")}
+   return {state:"hp_opened"};
+  }
+  const op=owned.hpEdit;
+  if(!op||op.before!==h.before||op.after!==h.after||op.max!==h.max||op.returned)return fail("hp_ownership");
+  const tabs=findTab(["attributes & abilities","atributos e habilidades","atributos & habilidades"]);
+  if(tabs.length!==1||!selected(tabs[0]))return mode==="hp_prepare"?{state:"waiting"}:fail("hp_tab_changed");
+  const rows=scoped(d,".attrib").filter(row=>{const label=exactChild(row,"attrname");return label&&label.textContent.trim()==="hp";});
+  if(rows.length!==1)return mode==="hp_prepare"&&rows.length===0?{state:"waiting"}:fail("hp_row_not_unique");
+  const row=rows[0],cg=exactChild(row,"current"),mg=exactChild(row,"max"),divider=exactChild(row,"divider");
+  if(!cg||!mg||!divider||Array.from(row.children).filter(x=>x.classList.contains("attrname")).length!==1)return fail("hp_columns_unverified");
+  const nativeInput=e=>{const xs=all(e,"input").filter(x=>["text","number"].includes(x.type)&&x.closest(".attrib")===row);return xs.length===1?xs[0]:null};
+  const cur=nativeInput(cg),max=nativeInput(mg);
+  if(!cur||!max||cur===max||!visible(cur)||!visible(max)||cur.disabled||cur.readOnly||cur.closest("[inert]")||max.value!==h.max)return fail("hp_controls_unverified");
+  if(op.row&&(op.row!==row||op.current!==cur||op.maxInput!==max))return fail("hp_control_replaced");
+  if(mode==="hp_prepare"){
+   if(cur.value!==h.before)return fail("hp_before_mismatch");
+   op.row=row;op.current=cur;op.maxInput=max;
+   cur.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+  }else if(!op.row)return fail("hp_control_unbound");
+  const expected=["hp_after","hp_committed","hp_return"].includes(mode)?h.after:h.before;
+  if(cur.value!==expected)return fail("hp_value_mismatch");
+  if(mode==="hp_prepare"||mode==="hp_point"){
+   const r=cur.getBoundingClientRect(),left=Math.max(0,r.left),right=Math.min(innerWidth,r.right),top=Math.max(0,r.top),bottom=Math.min(innerHeight,r.bottom);
+   if(!(right>left&&bottom>top))return fail("hp_pointer_hidden");
+   const x=(left+right)/2,y=(top+bottom)/2;
+   if(document.elementFromPoint(x,y)!==cur)return fail("hp_pointer_obstructed");
+   return {state:"hp_point",x,y};
+  }
+  if(mode==="hp_focus"||mode==="hp_after"){
+   if(document.activeElement!==cur)return fail("hp_focus_changed");
+   return {state:mode==="hp_focus"?"hp_focused":"hp_after"};
+  }
+  if(mode==="hp_committed"){
+   if(document.activeElement===cur)return fail("hp_commit_unverified");
+   return {state:"hp_committed"};
+  }
+  if(mode==="hp_return"){
+   if(document.activeElement===cur)return fail("hp_commit_unverified");
+   const sheet=findTab(["character sheet","ficha de personagem","ficha do personagem","ficha de personagem (classic)"]);
+   if(sheet.length!==1||click(sheet[0])!==true)return fail("hp_sheet_return_failed");
+   op.returned=true;return {state:"hp_returned"};
+  }
+  return fail("hp_mode");
+ }
  if(mode==="sheet"){
   // Native tab variants: the marker may live on the button itself or
   // on an enclosing tab element. Never match arbitrary page text.
@@ -180,11 +241,11 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
   };
   const member=grant?.members?.find(m=>m.characterId===target?.characterId);
   const check=async()=>{await requireLive();};
-  const call=async(mode,token)=>{
+  const call=async(mode,token,hp=null,documentId=null)=>{
    mark("guard_"+mode);const t=await requireLive();mark("dom_"+mode);
-   const raw=JSON.stringify({folderId:grant.folderId,characterId:target.characterId,characterName:member.characterName,nonce:token,deadline});
-   const r=await chromeApi.scripting.executeScript({target:{tabId:t.id,...(grant.context.background===true?{documentIds:[grant.context.topDocumentId]}:{frameIds:[0]})},func:controlJournal,args:[raw,mode]});
-   if(r.length!==1||r[0].frameId!==0||!r[0].result||grant.context.background===true&&r[0].documentId!==grant.context.topDocumentId)throw Error("frame_unverified");
+   const raw=JSON.stringify({folderId:grant.folderId,characterId:target.characterId,characterName:member.characterName,nonce:token,deadline,...(hp?{hp}:{})});
+   const r=await chromeApi.scripting.executeScript({target:{tabId:t.id,...((documentId||grant.context.background===true)?{documentIds:[documentId||grant.context.topDocumentId]}:{frameIds:[0]})},func:controlJournal,args:[raw,mode]});
+   if(r.length!==1||r[0].frameId!==0||!r[0].result||(documentId||grant.context.background===true)&&r[0].documentId!==(documentId||grant.context.topDocumentId))throw Error("frame_unverified");
    const v=r[0].result;
    if(v.structure&&["settle","sheet"].includes(mode)){
     const bucket=dialogStructure[cycle];
@@ -192,7 +253,7 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
     if(v.structure.ownedVisible)bucket[mode+"_last_visible"]=v.structure;
    }
    if(v.state==="blocked"){if(v.reason==="item_obstructed"&&v.diagnostic){const d=v.diagnostic,counts=[d.rects,d.samples,d.hits?.target,d.hits?.ancestor,d.hits?.other,d.hits?.none];if(counts.every(x=>Number.isSafeInteger(x)&&x>=0&&x<=84))hitTest={rects:d.rects,samples:d.samples,hits:{target:d.hits.target,ancestor:d.hits.ancestor,other:d.hits.other,none:d.hits.none}}}throw Error(/^[a-z_]{1,60}$/.test(v.reason)?v.reason:"native_blocked");}
-   mark("dom_"+mode,v.state);return v.state;
+   mark("dom_"+mode,v.state);return hp?v:v.state;
   };
   const poll=async(fn,accept)=>{for(let n=0;n<24&&clock()<deadline;n++){const v=await fn();if(accept(v))return v;await sleep(250)}throw Error("navigation_timeout")};
   const scan=async()=>{mark("scan_guard");const t=await requireLive();mark("scan_frames");const s=await reader.scan(t.id);mark("scan_frames",s?.resolved?.identity?"identified":s?.resolved?.candidateCount===0?"empty":"unresolved");return s};
@@ -235,6 +296,35 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
    if(result?.identity?.campaignId!==target.campaignId||result.identity.characterId!==target.characterId||result.identity.characterName!==member.characterName)throw Error("read_identity_mismatch");
    await assertSheet(token);mark("compare_snapshot");const value=comparable(result);mark("compare_snapshot","ok");return value;
   };
+  const writeHp=async(token,h,sessionCurrent)=>{
+   if(grant.persistent!==true||!scopeCheck||typeof sessionCurrent!=="function")throw Error("hp_scope_unverified");
+   const initial=await assertSheet(token),doc=initial.documents?.[0];
+   if(typeof doc!=="string"||!(/^[a-f0-9-]{32,36}$/i.test(doc))||grant.context.background===true&&doc!==grant.context.topDocumentId)throw Error("hp_document_unverified");
+   if(!h||!(h.before===""||/^-?\d{1,9}$/.test(h.before))||typeof h.after!=="string"||!(/^-?\d{1,9}$/.test(h.after))||typeof h.max!=="string"||!(/^-?\d{1,9}$/.test(h.max))||h.before===h.after)throw Error("hp_payload");
+   const debugTarget={tabId:grant.context.tabId};let attached=false;
+   const guard=async()=>{const t=await requireLive();if(!await sessionCurrent()||!await chromeApi.permissions.contains({permissions:["debugger"]}))throw Error("hp_scope_changed");const w=await chromeApi.windows.get(t.windowId);if(w.state==="minimized"||(!grant.context.background&&(!t.active||!w.focused)))throw Error("hp_context_unavailable");if(await call("verify",token,null,doc)!=="ready")throw Error("hp_dialog_unverified");};
+   const hpCall=async mode=>{await guard();return call(mode,token,h,doc);};
+   const expect=async(mode,state)=>{const v=await hpCall(mode);if(v.state!==state)throw Error("hp_"+mode.slice(3)+"_unverified");return v;};
+   const send=async(method,params)=>{await guard();return chromeApi.debugger.sendCommand(debugTarget,method,params);};
+   const key=async(key,code,windowsVirtualKeyCode,modifiers=0)=>{await send("Input.dispatchKeyEvent",{type:"rawKeyDown",key,code,windowsVirtualKeyCode,modifiers});await send("Input.dispatchKeyEvent",{type:"keyUp",key,code,windowsVirtualKeyCode,modifiers});};
+   try{
+    await expect("hp_open","hp_opened");
+    let p;
+    for(let n=0;n<12&&clock()<deadline;n++){const v=await hpCall("hp_prepare");if(v.state==="hp_point"){p=v;break}if(v.state!=="waiting")throw Error("hp_prepare_unverified");await sleep(250);}
+    if(!p||!Number.isFinite(p.x)||!Number.isFinite(p.y))throw Error("hp_prepare_timeout");
+    await guard();await chromeApi.debugger.attach(debugTarget,"1.3");attached=true;
+    const q=await expect("hp_point","hp_point");if(q.x!==p.x||q.y!==p.y)throw Error("hp_pointer_changed");
+    await send("Input.dispatchMouseEvent",{type:"mousePressed",x:q.x,y:q.y,button:"left",buttons:1,clickCount:1});
+    await send("Input.dispatchMouseEvent",{type:"mouseReleased",x:q.x,y:q.y,button:"left",buttons:0,clickCount:1});
+    await expect("hp_focus","hp_focused");await key("a","KeyA",65,2);await expect("hp_focus","hp_focused");
+    await send("Input.insertText",{text:h.after});
+    await expect("hp_after","hp_after");await key("Tab","Tab",9);
+    for(let n=0;n<2;n++){await sleep(350);await expect("hp_committed","hp_committed");}
+    await expect("hp_return","hp_returned");
+    await poll(async()=>{const fresh=await scan();if(fresh.documents?.[0]!==doc||fresh.resolved?.identity&&!correct(fresh))throw Error("hp_return_identity");return fresh},correct);
+    await assertSheet(token);return true;
+   }finally{if(attached)try{await chromeApi.debugger.detach(debugTarget)}catch{}}
+  };
   const close=async token=>{
    phase="close";await assertSheet(token);
    if(await call("close",token)!=="dispatched")throw Error("close_unconfirmed");
@@ -254,7 +344,7 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
     if(await call("adopt",token)!=="claimed")throw Error("adopt_unconfirmed");
     await assertSheet(token);
    }else await open(token);
-   if(operation){phase="operation";mark("invoke_command");result=await operation(async()=>{await assertSheet(token);mark("invoke_command");},deadline);mark("invoke_command","returned");if(result?.status!=="ok"||result?.data?.outcome==="partial")throw Error("operation_incomplete");await assertSheet(token);}
+   if(operation){phase="operation";mark("invoke_command");result=await operation(async()=>{await assertSheet(token);mark("invoke_command");},deadline,(h,sessionCurrent)=>writeHp(token,h,sessionCurrent));mark("invoke_command","returned");if(result?.status!=="ok"||result?.data?.outcome==="partial")throw Error("operation_incomplete");await assertSheet(token);}
    // Normal operational commands already validate their own requested data.
    // Close exactly once; no full-sheet export or redundant reopening.
    // Only explicit adoption (or the standalone diagnostic without a command)

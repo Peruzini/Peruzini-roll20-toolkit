@@ -5,9 +5,9 @@ const target={campaignId:CAMPAIGN,characterId:"npc-a"},member={characterId:"npc-
 const keys={npctrait:"npcTraits",npcaction:"npcActions",npcbonusaction:"npcBonusActions",npcreaction:"npcReactions","npcaction-l":"npcLegendaryActions","npcaction-m":"npcMythicActions"};
 const snap={identity:{...target,characterName:member.characterName},sections:{npcCombat:{npc_ac:"12"}},repeated:Object.fromEntries(Object.values(keys).map(k=>[k,{status:"not-observed",rows:[]}])),coverage:{sheetMode:"npc",npcNativeRows:Object.keys(keys).map(section=>({section,count:0,rows:[],truncated:false}))}};
 function fixture(opts={}){
- let open=!!opts.adopt,claimed=false,sheetActive=!!opts.adopt,reads=0,calls=[],checks=0,token=0;
+ let open=!!opts.adopt,claimed=false,sheetActive=!!opts.adopt,reads=0,calls=[],checks=0,token=0;const input=[];let attached=false;
  const documentId="11111111-1111-1111-1111-111111111111",tab={id:1,windowId:2,url:context.url,active:!opts.background};
- const chromeApi={tabs:{get:async()=>tab},windows:{get:async()=>({state:opts.minimized?"minimized":"normal"})},scripting:{executeScript:async({func,args,target:frame})=>{
+ const chromeApi={permissions:{contains:async()=>true},debugger:{attach:async t=>{assert.equal(t.tabId,1);attached=true},detach:async()=>{attached=false},sendCommand:async(t,m,p)=>{assert.equal(t.tabId,1);assert.ok(attached);input.push([m,p]);}},tabs:{get:async()=>tab},windows:{get:async()=>({state:opts.minimized?"minimized":"normal"})},scripting:{executeScript:async({func,args,target:frame})=>{
   assert.equal(func,controlJournal);assert.deepEqual(frame,opts.background?{tabId:1,documentIds:[documentId]}:{tabId:1,frameIds:[0]});const [raw,mode]=args,a=JSON.parse(raw);assert.equal(a.characterId,"npc-a");assert.equal(a.folderId,"folder-a");calls.push(mode);
   let state="ready",reason;
   if(mode==="idle"&&open){state="blocked";reason="dialog_already_open"}
@@ -17,11 +17,12 @@ function fixture(opts={}){
   if(mode==="verify")assert.ok(open&&claimed);
   if(mode==="close"){assert.ok(open&&claimed);if(opts.closeThrow)throw Error("Frame was removed");open=false;state="dispatched"}
   if(mode==="wait_closed")state="closed";
+  if(mode.startsWith("hp_")){assert.deepEqual(a.hp,{before:"",after:"39",max:"39"});const states={hp_open:"hp_opened",hp_prepare:"hp_point",hp_point:"hp_point",hp_focus:"hp_focused",hp_after:"hp_after",hp_committed:"hp_committed",hp_return:"hp_returned"};if(mode==="hp_open")sheetActive=false;if(mode==="hp_return")sheetActive=true;if(mode===opts.hpFailure)return [{frameId:0,documentId,result:{state:"blocked",reason:"hp_control_replaced"}}];return [{frameId:0,documentId,result:{state:states[mode],x:50,y:55}}];}
   return [{frameId:0,documentId:opts.wrongDocument?"other":documentId,result:{state,reason}}];
  }}};
- const reader={scan:async()=>({resolved:open&&sheetActive?{status:"identified-candidate",candidateCount:1,identity:{...target,characterId:opts.wrongIdentity?"foreign":"npc-a",characterName:member.characterName,sheetMode:opts.pc?"pc":"npc"}}:{status:"unknown",candidateCount:opts.preexisting?1:0}}),read:async(_t,_s,check)=>{await check();reads++;if(opts.readThrow)throw Error("Campos indisponíveis.");return reads===2&&opts.changed?{...snap,sections:{npcCombat:{npc_ac:"13"}}}:snap}};
+ const reader={scan:async()=>({documents:{0:documentId},resolved:open&&sheetActive?{status:"identified-candidate",candidateCount:1,identity:{...target,characterId:opts.wrongIdentity?"foreign":"npc-a",characterName:member.characterName,sheetMode:opts.pc?"pc":"npc"}}:{status:"unknown",candidateCount:opts.preexisting?1:0}}),read:async(_t,_s,check)=>{await check();reads++;if(opts.readThrow)throw Error("Campos indisponíveis.");return reads===2&&opts.changed?{...snap,sections:{npcCombat:{npc_ac:"13"}}}:snap}};
  const nav=createNavigator({chromeApi,reader,identity:{targetMatches:(s,t)=>s.identity?.campaignId===t.campaignId&&s.identity?.characterId===t.characterId},enabled:async()=>true,grantCurrent:async()=>!opts.revoke||++checks<opts.revoke,clock:()=>now,sleep:async()=>{},nonce:()=>"token-"+(++token),inventory:async()=>opts.moved?{...p,members:[]}:p,scopeCheck:opts.scopeCheck??(opts.background?async()=>true:null)});
- return {nav,calls,reads:()=>reads,backgroundGrant:{...grant,persistent:true,context:{...context,background:true,topDocumentId:documentId}}};
+ return {nav,calls,input,attached:()=>attached,reads:()=>reads,backgroundGrant:{...grant,persistent:true,context:{...context,background:true,topDocumentId:documentId}}};
 }
 test("10B two exact native opens, identity reads and closes prove equal reopened data",async()=>{
  const f=fixture(),r=await f.nav.roundTrip(grant,target);assert.equal(r.state,"verified");assert.equal(r.persistenceConfirmed,true);assert.equal(f.reads(),2);assert.equal(f.calls.filter(x=>x==="open").length,2);assert.equal(f.calls.filter(x=>x==="close").length,2);
@@ -116,3 +117,6 @@ test("11B injected folder policy permits only verified NPC mode; PC never reache
 
 test("11G7C journal navigation accepts only pinned inactive document with persistent scope",async()=>{const f=fixture({background:true});const r=await f.nav.roundTrip(f.backgroundGrant,target);assert.equal(r.state,"verified");});
 test("11G7C journal blocks a changed top document or minimized window",async()=>{for(const opts of [{background:true,wrongDocument:true},{background:true,minimized:true}]){const f=fixture(opts);const r=await f.nav.roundTrip(f.backgroundGrant,target);assert.notEqual(r.state,"verified");assert.ok(!f.calls.includes("open"));}});
+
+test("11G7D background HP uses only exact target native input and restores sheet",async()=>{const f=fixture({background:true});const r=await f.nav.roundTrip(f.backgroundGrant,target,async(guard,deadline,writeHp)=>{await guard();assert.equal(await writeHp({before:"",after:"39",max:"39"},async()=>true),true);await guard();return {status:"ok",data:{}}});assert.equal(r.state,"verified");assert.equal(f.input.filter(([m])=>m==="Input.insertText").length,1);assert.equal(f.input.find(([m])=>m==="Input.insertText")[1].text,"39");assert.equal(f.calls.filter(x=>x==="hp_return").length,1);assert.equal(f.attached(),false);});
+test("11G7D replaced HP control before native input detaches, blocks and retains recovery",async()=>{const f=fixture({background:true,hpFailure:"hp_point"});const r=await f.nav.roundTrip(f.backgroundGrant,target,async(_g,_d,writeHp)=>{await writeHp({before:"",after:"39",max:"39"},async()=>true);return {status:"ok",data:{}}});assert.equal(r.reason,"hp_control_replaced");assert.equal(r.recoveryRequired,true);assert.equal(f.input.length,0);assert.equal(f.attached(),false);assert.ok(!f.calls.includes("close"));});

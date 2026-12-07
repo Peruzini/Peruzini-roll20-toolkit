@@ -134,13 +134,13 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
    if(!await current(g))return block(c,"journal_grant_revoked");
    active={grant:g,target:c.target};
    const nav=navigatorFactory(current,persistent?verify:null,composed?240000:110000);let operationFailure=null;
-   const r=await nav.roundTrip(g,c.target,async (guard,deadline)=>{
+   const r=await nav.roundTrip(g,c.target,async (guard,deadline,writeHp)=>{
     await guard();if(!await authorize(c.target))throw Error("grant_revoked");
     if(c.type!=="read_open_sheet"){
      const a=await writer.arm(g.context.background===true?{...g.context}:null);if(a?.state!=="write_enabled")throw Error("writer_arm_failed");
      await guard();if(!await authorize(c.target))throw Error("grant_revoked");
     }
-    const result=composed?await buildNpc(c,async()=>{await guard();if(!await authorize(c.target))throw Error("grant_revoked");},deadline):await manualExecute(c);
+    const result=composed?await buildNpc(c,async()=>{await guard();if(!await authorize(c.target))throw Error("grant_revoked");},deadline,typeof writeHp==="function"?async(h,sessionCurrent)=>writeHp(h,async()=>await sessionCurrent()&&await authorize(c.target)):null):await manualExecute(c);
     if(result?.status!=="ok"||result?.data?.outcome==="partial"){
      const partialRow=result?.data?.outcome==="partial"&&Array.isArray(result.data.rows)?result.data.rows.find(r=>r?.status==="uncertain"||r?.status==="blocked"):null;
      const partialReason=typeof partialRow?.error==="string"&&partialRow.error.length<=145&&/^(?:fill:fill_failed:(?:preflight\[\d{1,2}\]:[a-z_]{1,64}(?::[a-z][a-z0-9_]{0,63})?|write_uncertain_read_before_retry:[a-z_]{1,40}:[a-z_]{1,64}|write_session_missing|identity_changed|unclassified)|(?:preflight|recover_preflight|create|read_new_row|read_recovery_row|fill|verify):(?:deadline|read_failed|read_scope|session_or_deadline|anchor_unobserved|ambiguous_existing|blank_existing_row|create_failed|row_id_missing|new_row_unobserved|new_anchor_not_blank|new_field_unobserved|readback_mismatch|recovery_anchor_mismatch|recovery_value_mismatch|operation_failed))$/.test(partialRow.error)?partialRow.error:null;
