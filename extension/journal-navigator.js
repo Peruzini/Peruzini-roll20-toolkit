@@ -220,7 +220,7 @@ function controlHpFrame(raw,mode){
    const matches=findTab(["attributes & abilities","atributos e habilidades","atributos & habilidades"]);
    if(matches.length!==1)return fail("hp_tab_unverified");
    if(selected(matches[0]))return fail("hp_tab_already_active");
-   owned.hpEdit={dialog:d,nav,nonce:a.nonce,before:h.before,after:h.after,max:h.max,row:null,current:null,maxInput:null,stableSamples:0,sealed:false,point:null,returned:false};
+   owned.hpEdit={dialog:d,nav,nonce:a.nonce,before:h.before,after:h.after,max:h.max,row:null,current:null,maxInput:null,stableSamples:0,sealed:false,point:null,post:null,returned:false};
    if(click(matches[0])!==true){delete owned.hpEdit;return fail("hp_tab_obstructed")}
    return {state:"hp_opened"};
   }
@@ -229,7 +229,7 @@ function controlHpFrame(raw,mode){
   const matches=findTab(["attributes & abilities","atributos e habilidades","atributos & habilidades"]);
   if(matches.length!==1||!selected(matches[0]))return mode==="hp_prepare"?{state:"waiting"}:fail("hp_tab_changed");
   const rows=scoped(d,".attrib").filter(row=>{const label=exactChild(row,"attrname");return label&&label.textContent.trim()==="hp";});
-  if(rows.length!==1)return mode==="hp_prepare"&&rows.length===0?{state:"waiting"}:fail("hp_row_not_unique");
+  if(rows.length!==1){if(mode==="hp_post_input")op.post=null;return (mode==="hp_prepare"||mode==="hp_post_input")&&rows.length===0?{state:"waiting"}:fail("hp_row_not_unique");}
   const row=rows[0],cg=exactChild(row,"current"),mg=exactChild(row,"max"),divider=exactChild(row,"divider");
   if(!cg||!mg||!divider||Array.from(row.children).filter(x=>x.classList.contains("attrname")).length!==1)return fail("hp_columns_unverified");
   const nativeInput=e=>{const xs=all(e,"input").filter(x=>["text","number"].includes(x.type)&&x.closest(".attrib")===row);return xs.length===1?xs[0]:null};
@@ -243,8 +243,27 @@ function controlHpFrame(raw,mode){
    if(mode==="hp_reset")return {state:"hp_reset"};
   }else{
    if(!op.row)return fail("hp_control_unbound");
-   if(replaced)return fail("hp_control_replaced");
+   if(replaced&&!["hp_post_input","hp_return"].includes(mode))return fail("hp_control_replaced");
    if(mode!=="hp_seal"&&!op.sealed)return fail("hp_control_unsealed");
+  }
+  // Acknowledged insert is followed only by observation of a replacement,
+  // never by rebinding it as an input target. The caller may commit via Tab
+  // once, and only on the original sealed, focused control.
+  if(mode==="hp_post_input"){
+   if(cur.value!==h.before&&cur.value!==h.after)return fail("hp_value_mismatch");
+   if(cur.value!==h.after){op.post=null;return {state:"waiting"};}
+   if(document.activeElement===cur){
+    op.post=null;
+    return replaced?fail("hp_replacement_focused"):{state:"hp_needs_commit"};
+   }
+   if(document.activeElement===op.current){op.post=null;return {state:"waiting"};}
+   const same=op.post&&op.post.row===row&&op.post.current===cur&&op.post.maxInput===max;
+   op.post={row,current:cur,maxInput:max,samples:same?op.post.samples+1:1};
+   return {state:op.post.samples>=2?"hp_post_stable":"waiting",replaced};
+  }
+  if(mode==="hp_commit_ready"){
+   if(cur.value!==h.after||document.activeElement!==cur||replaced||op.post)return fail("hp_commit_unverified");
+   return {state:"hp_commit_ready"};
   }
   if(mode==="hp_guard"){
    if(cur.value!==h.before&&cur.value!==h.after)return fail("hp_value_mismatch");
@@ -278,7 +297,7 @@ function controlHpFrame(raw,mode){
    return {state:"hp_committed"};
   }
   if(mode==="hp_return"){
-   if(document.activeElement===cur)return fail("hp_commit_unverified");
+   if(document.activeElement===cur||document.activeElement===op.current||!op.post||op.post.samples<2||op.post.row!==row||op.post.current!==cur||op.post.maxInput!==max)return fail("hp_commit_unverified");
    const sheet=findTab(["character sheet","ficha de personagem","ficha do personagem","ficha de personagem (classic)"]);
    if(sheet.length!==1||click(sheet[0])!==true)return fail("hp_sheet_return_failed");
    op.returned=true;return {state:"hp_returned"};
@@ -391,7 +410,7 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
    const hpCall=async mode=>{await guard();if(!inner)throw Error("hp_document_unverified");mark("dom_"+mode);const r=await chromeApi.scripting.executeScript({target:{tabId:debugTarget.tabId,documentIds:[inner.documentId]},func:controlHpFrame,args:[raw(),mode]});if(r.length!==1||r[0].frameId!==inner.frameId||r[0].documentId!==inner.documentId||!r[0].result)throw Error("hp_document_changed");const v=r[0].result;if(v.state==="blocked")throw Error(/^hp_[a-z_]{1,55}$/.test(v.reason)?v.reason:"hp_native_blocked");return v;};
    const expect=async(mode,state)=>{const v=await hpCall(mode);if(v.state!==state)throw Error("hp_"+mode.slice(3)+"_unverified");return v;};
    const mapped=async p=>{await guard();const v=await call("hp_map",token,null,doc,p);if(v.state!=="hp_mapped"||v.index!==index||!Number.isFinite(v.x)||!Number.isFinite(v.y))throw Error("hp_pointer_unverified");return v;};
-   const send=async(method,params)=>{await expect("hp_guard","hp_guard");if(method==="Input.insertText")await expect("hp_focus","hp_focused");mark("hp_native_"+(method==="Input.insertText"?"insert":method==="Input.dispatchMouseEvent"?"pointer":"key"));return chromeApi.debugger.sendCommand(debugTarget,method,params);};
+   const send=async(method,params)=>{await expect("hp_guard","hp_guard");if(method==="Input.insertText")await expect("hp_focus","hp_focused");if(method==="Input.dispatchKeyEvent"&&params.key==="Tab"&&params.type==="rawKeyDown")await expect("hp_commit_ready","hp_commit_ready");mark("hp_native_"+(method==="Input.insertText"?"insert":method==="Input.dispatchMouseEvent"?"pointer":"key"));return chromeApi.debugger.sendCommand(debugTarget,method,params);};
    const key=async(key,code,windowsVirtualKeyCode,modifiers=0)=>{await send("Input.dispatchKeyEvent",{type:"rawKeyDown",key,code,windowsVirtualKeyCode,modifiers});await send("Input.dispatchKeyEvent",{type:"keyUp",key,code,windowsVirtualKeyCode,modifiers});};
    try{
     index=await guard();
@@ -422,8 +441,25 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
     await send("Input.dispatchMouseEvent",{type:"mouseReleased",x:topPoint.x,y:topPoint.y,button:"left",buttons:0,clickCount:1});
     await expect("hp_focus","hp_focused");await key("a","KeyA",65,2);await expect("hp_focus","hp_focused");
     await expect("hp_focus","hp_focused");await send("Input.insertText",{text:h.after});
-    await expect("hp_after","hp_after");await key("Tab","Tab",9);
-    for(let n=0;n<2;n++){await sleep(350);await expect("hp_committed","hp_committed");}
+    // The insert acknowledgement is the boundary: never send it again.
+    // A synchronous or asynchronous rerender may remove the original input.
+    mark("hp_insert_acknowledged");
+    let commitSent=false,stable=false;
+    for(let n=0;n<16&&clock()<deadline;n++){
+     const observed=await hpCall("hp_post_input");
+     if(observed.state==="hp_post_stable"){stable=true;break;}
+     if(observed.state==="hp_needs_commit"&&!commitSent){
+      await expect("hp_commit_ready","hp_commit_ready");
+      commitSent=true;
+      await send("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"Tab",code:"Tab",windowsVirtualKeyCode:9,modifiers:0});
+      // A rerender during blur invalidates the old control. Do not dispatch
+      // another event to the replacement; continue solely with observation.
+      try{await send("Input.dispatchKeyEvent",{type:"keyUp",key:"Tab",code:"Tab",windowsVirtualKeyCode:9,modifiers:0});}
+      catch(e){if(e?.message!=="hp_control_replaced")throw e;mark("hp_commit_control_replaced");}
+     }else if(!["waiting","hp_needs_commit"].includes(observed.state))throw Error("hp_post_input_unverified");
+     await sleep(350);
+    }
+    if(!stable)throw Error("hp_post_input_timeout");
     await expect("hp_return","hp_returned");
     await poll(async()=>{const fresh=await scan();if(fresh.documents?.[0]!==doc||fresh.resolved?.identity&&!correct(fresh))throw Error("hp_return_identity");return fresh},correct);
     await assertSheet(token);return true;
