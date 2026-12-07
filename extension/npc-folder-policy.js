@@ -134,7 +134,8 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  }
  async function resolve(target,deadline,expand=false){
   const g=await get();if(!g||target?.campaignId!==g.campaignId||!id(target.characterId)||!Number.isSafeInteger(deadline)||deadline<=clock())return null;
-  const s=expand?await expandTree(g,deadline,target.characterId,backgroundExisting):await scan(null,backgroundExisting);if(!s||s.p.rootId!==g.rootId||!same(g,await get()))return null;
+  const background=backgroundExisting===true||typeof backgroundExisting==="function"&&backgroundExisting(target)===true;
+  const s=expand?await expandTree(g,deadline,target.characterId,background):await scan(null,background);if(!s||s.p.rootId!==g.rootId||!same(g,await get()))return null;
   const m=s.p.members.find(x=>x.characterId===target.characterId);if(!m)return null;
   return {persistent:true,folderGrant:g,grantId:g.grantId,campaignId:g.campaignId,parentFolderId:g.rootId,folderId:m.folderId,context:s.context,members:[{characterId:m.characterId,characterName:m.characterName}],expiresAt:deadline};
  }

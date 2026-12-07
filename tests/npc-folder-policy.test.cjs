@@ -138,3 +138,5 @@ test("11G5A1 storage corruption is not accepted as a successful checkpoint",asyn
 });
 
 test("11G7C persistent existing NPC resolves in inactive tab but binds document",async()=>{const f=fixture(true),p=f.make();await p.approve();f.setInactive();const g=await p.resolve(npc,2000);assert.equal(g.context.background,true);assert.equal(await p.verify(g,npc),true);f.replaceDocument();assert.equal(await p.verify(g,npc),false);});
+
+test("11G7E candidate background predicate does not expand access to other NPCs",async()=>{const f=fixture(t=>t?.characterId===npc.characterId),p=f.make();await p.approve();const other={campaignId,characterId:"npc-b"};f.move([member,{...member,characterId:other.characterId,characterName:"NPC B"}]);f.setInactive();assert.equal((await p.resolve(npc,2000)).context.background,true);assert.equal(await p.resolve(other,2000),null);});

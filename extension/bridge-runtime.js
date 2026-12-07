@@ -11,8 +11,8 @@ const writeCommand=PeruziniGeneralWrite.createWriter({chromeApi:chrome,reader:Pe
 const batchCommand=PeruziniBatchWrite.createBatchWriter({writer:writeCommand,readCommand});
 const buildNpc=PeruziniNpcBuild.createBuilder({writer:writeCommand,readCommand,batchCommand});
 const manualExecute=PeruziniOperationRouter.createSheetExecutor({readCommand,writeCommand,batchCommand});
-// 11G7C experimental path: keep disabled until graphical-browser acceptance.
-const BACKGROUND_EXISTING_NPC=false;
+// 11G7E candidate: background route only for the authorized homologation exemplar.
+const BACKGROUND_EXISTING_NPC=target=>target?.campaignId==="21274538"&&target?.characterId==="-P8DY9g-HzAjW59m_d1-";
 const folderPolicy=PeruziniNpcFolderPolicy.createPolicy({chromeApi:chrome,enabled,backgroundExisting:BACKGROUND_EXISTING_NPC});
 const runGroup=PeruziniNpcGroup.createGroupRunner({policy:folderPolicy});
 const diagnoseMenu=PeruziniNpcMenuDiagnostic.createDiagnostic({chromeApi:chrome,policy:folderPolicy,reader:PeruziniPanelReader,identity:PeruziniIdentity,modeInspector:PeruziniNpcJournalCreate.chooseNpcMode,frameInspector:PeruziniNpcJournalCreate.modeFramePointer});
