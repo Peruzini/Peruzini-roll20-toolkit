@@ -80,27 +80,31 @@ function validPreview(p){
  return new Set(p.members.map(m=>m?.characterId)).size===p.members.length&&p.members.every(m=>id(m?.characterId)&&byId.has(m.folderId)&&validName(m.characterName));
 }
 function validGrant(g){return g?.version===1&&id(g.grantId)&&g.campaignId===CAMPAIGN&&id(g.rootId)&&Number.isSafeInteger(g.approvedAt);}
-function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomUUID(),probe=null,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
+function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomUUID(),probe=null,backgroundExisting=false,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  const store=chromeApi.storage.local,session=chromeApi.storage.session,PAGE_RECEIPT="peruziniNpcTreeReceipt11G3";
  let epoch=0,lastScopeReason="unclassified";
  const scopeFail=reason=>{lastScopeReason=reason;return null};
  const scopeReason=()=>lastScopeReason;
  const get=async()=>{const g=(await store.get(KEY))[KEY];return validGrant(g)?g:null};
  const access=async()=>await enabled()&&await chromeApi.permissions.contains({origins:["https://app.roll20.net/*"],permissions:["debugger"]});
- async function scan(action=null){try{
+ async function scan(action=null,background=false,expectedContext=null){try{
   if(!await enabled())return scopeFail("read_disabled");
   if(!await chromeApi.permissions.contains({origins:["https://app.roll20.net/*"],permissions:["debugger"]}))return scopeFail("permission_missing");
   const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>{try{const u=new URL(t.url);return u.origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(u.pathname)}catch{return false}});
   if(tabs.length!==1)return scopeFail(tabs.length?"multiple_editors":"editor_missing");
-  if(!tabs[0].active)return scopeFail("editor_tab_inactive");
+  if(!tabs[0].active&&!background)return scopeFail("editor_tab_inactive");
+  if(tabs[0].discarded||tabs[0].frozen)return scopeFail("editor_unavailable");
+  if(background&&(await chromeApi.windows.get(tabs[0].windowId)).state==="minimized")return scopeFail("background_minimized");
   const t=tabs[0],context={tabId:t.id,windowId:t.windowId,url:t.url};
-  const r=probe?await probe(t,action):await chromeApi.scripting.executeScript({target:{tabId:t.id,frameIds:[0]},world:"MAIN",func:inspectRoot,args:[action]});
+  if(expectedContext&&(context.tabId!==expectedContext.tabId||context.windowId!==expectedContext.windowId||context.url!==expectedContext.url))return scopeFail("editor_context_changed");
+  const r=probe?await probe(t,action):await chromeApi.scripting.executeScript({target:{tabId:t.id,...(expectedContext?.topDocumentId?{documentIds:[expectedContext.topDocumentId]}:{frameIds:[0]})},world:"MAIN",func:inspectRoot,args:[action]});
   const p=r.length===1&&r[0].frameId===0?r[0].result:null,live=await chromeApi.tabs.get(t.id);
   if(!(action?p?.state==="folder_expanded"&&p.rootId===action.rootId&&p.folderId===action.expandId:validPreview(p))){
    const allowed=["campaign_mismatch","journal_not_visible","root_not_unique","root_unverified","folder_schema","expand_control_unverified","dialog_open","expand_obstructed","root_scan_failed"];
    return scopeFail(allowed.includes(p?.reason)?p.reason:"preview_invalid");
   }
-  if(!live.active||live.id!==t.id||live.windowId!==t.windowId||live.url!==t.url)return scopeFail("editor_context_changed");
+  if((!background&&!live.active)||live.discarded||live.frozen||live.id!==t.id||live.windowId!==t.windowId||live.url!==t.url)return scopeFail("editor_context_changed");
+  if(background){const d=r[0]?.documentId;if(typeof d!=="string"||!(/^[a-f0-9-]{32,36}$/i.test(d))||expectedContext?.topDocumentId&&expectedContext.topDocumentId!==d)return scopeFail("background_document_unverified");context.topDocumentId=d;context.background=true;}
   if(!await access())return scopeFail("access_changed");
   return {p,context};
  }catch{return scopeFail("scan_exception")}}
@@ -114,23 +118,23 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
   await store.set({[KEY]:g});if(e!==epoch){await store.remove(KEY);return {state:"journal_blocked",reason:"cancelled"}}
   return {state:"npc_folder_approved",folderName:FOLDER,campaignId:CAMPAIGN,rootId:g.rootId,count:s.p.members.length};
  };
- async function expandTree(g,deadline,targetId=null){
-  let s=await scan();const attempted=new Set();
+ async function expandTree(g,deadline,targetId=null,background=false){
+  let s=await scan(null,background);const context=s?.context;const attempted=new Set();
   for(let n=0;n<100&&s&&clock()<deadline;n++){
    if(s.p.rootId!==g.rootId)return scopeFail("root_changed");if(!same(g,await get()))return scopeFail("grant_changed");
    if(targetId&&s.p.members.some(m=>m.characterId===targetId))return s;
    const collapsed=s.p.collapsed??[];if(!collapsed.length)return s;
    const expandId=collapsed.find(x=>!attempted.has(x));if(!expandId)return scopeFail("expansion_stalled");
-   attempted.add(expandId);if(!await scan({rootId:g.rootId,expandId}))return null;
-   s=await scan();
-   for(let poll=0;poll<4&&s?.p.collapsed?.includes(expandId)&&clock()<deadline;poll++){await sleep(150);if(!same(g,await get()))return scopeFail("grant_changed");s=await scan();}
+   attempted.add(expandId);if(!await scan({rootId:g.rootId,expandId},background,background?context:null))return null;
+   s=await scan(null,background,background?context:null);
+   for(let poll=0;poll<4&&s?.p.collapsed?.includes(expandId)&&clock()<deadline;poll++){await sleep(150);if(!same(g,await get()))return scopeFail("grant_changed");s=await scan(null,background,background?context:null);}
    if(!s)return null;if(s.p.collapsed?.includes(expandId))return scopeFail("expansion_stalled");
   }
   return s?scopeFail(clock()>=deadline?"deadline_expired":"expansion_limit"):null;
  }
  async function resolve(target,deadline,expand=false){
   const g=await get();if(!g||target?.campaignId!==g.campaignId||!id(target.characterId)||!Number.isSafeInteger(deadline)||deadline<=clock())return null;
-  const s=expand?await expandTree(g,deadline,target.characterId):await scan();if(!s||s.p.rootId!==g.rootId||!same(g,await get()))return null;
+  const s=expand?await expandTree(g,deadline,target.characterId,backgroundExisting):await scan(null,backgroundExisting);if(!s||s.p.rootId!==g.rootId||!same(g,await get()))return null;
   const m=s.p.members.find(x=>x.characterId===target.characterId);if(!m)return null;
   return {persistent:true,folderGrant:g,grantId:g.grantId,campaignId:g.campaignId,parentFolderId:g.rootId,folderId:m.folderId,context:s.context,members:[{characterId:m.characterId,characterName:m.characterName}],expiresAt:deadline};
  }

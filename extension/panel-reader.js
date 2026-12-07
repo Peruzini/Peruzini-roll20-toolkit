@@ -19,7 +19,8 @@ async function scan(tabId) {
     }catch{top.diagnostics.campaignModelIdPresent=false;}
     top.diagnostics.campaignIdCount=top.campaignIds.length;
   }
-  return {reports,resolved:PeruziniIdentity.resolve(reports)};
+  const documents=Object.fromEntries(frames.filter(f=>typeof f.documentId==="string").map(f=>[f.frameId,f.documentId]));
+  return {reports,resolved:PeruziniIdentity.resolve(reports),documents};
 }
 
 async function read(tabId,first,assertCurrent,selection=null){

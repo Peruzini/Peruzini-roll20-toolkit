@@ -11,7 +11,9 @@ const writeCommand=PeruziniGeneralWrite.createWriter({chromeApi:chrome,reader:Pe
 const batchCommand=PeruziniBatchWrite.createBatchWriter({writer:writeCommand,readCommand});
 const buildNpc=PeruziniNpcBuild.createBuilder({writer:writeCommand,readCommand,batchCommand});
 const manualExecute=PeruziniOperationRouter.createSheetExecutor({readCommand,writeCommand,batchCommand});
-const folderPolicy=PeruziniNpcFolderPolicy.createPolicy({chromeApi:chrome,enabled});
+// 11G7C experimental path: keep disabled until graphical-browser acceptance.
+const BACKGROUND_EXISTING_NPC=false;
+const folderPolicy=PeruziniNpcFolderPolicy.createPolicy({chromeApi:chrome,enabled,backgroundExisting:BACKGROUND_EXISTING_NPC});
 const runGroup=PeruziniNpcGroup.createGroupRunner({policy:folderPolicy});
 const diagnoseMenu=PeruziniNpcMenuDiagnostic.createDiagnostic({chromeApi:chrome,policy:folderPolicy,reader:PeruziniPanelReader,identity:PeruziniIdentity,modeInspector:PeruziniNpcJournalCreate.chooseNpcMode,frameInspector:PeruziniNpcJournalCreate.modeFramePointer});
 const createEntry=PeruziniNpcJournalCreate.createCreator({policy:folderPolicy,adapter:PeruziniNpcJournalCreate.nativeAdapter({chromeApi:chrome,reader:PeruziniPanelReader,identity:PeruziniIdentity,observeNaming:PeruziniNpcMenuDiagnostic.observeNaming,journalControl:PeruziniJournalNavigator.controlJournal})});

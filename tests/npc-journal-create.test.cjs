@@ -75,10 +75,10 @@ test("11G4G verified pre-input rejection releases only its own flight; uncertain
   assert.deepEqual(f.calls,["menu"]);assert.equal(f.flight(),!opts.preInput);
  }
 });
-test("11G4G focuses the exact authorized active window before measuring and dispatching once",async()=>{
+test("11G7C refuses unfocused creation without stealing focus",async()=>{
  const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},calls=[];let focused=false;
  const chromeApi={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused}),update:async(id,params)=>{assert.equal(id,2);assert.deepEqual(params,{focused:true});focused=true;calls.push("focus")}},permissions:{contains:async()=>true},scripting:{executeScript:async arg=>{assert.equal(focused,true);calls.push(arg.args[1]);return [{frameId:0,result:{state:"menu_pointer",x:40,y:50}}]}},debugger:{attach:async()=>calls.push("attach"),detach:async()=>calls.push("detach"),sendCommand:async(_t,_m,p)=>calls.push(p.type)}};
- const r=await nativeAdapter({chromeApi}).control(ctx,{},"menu");assert.deepEqual(r,{state:"menu_requested"});assert.deepEqual(calls,["focus","menu","attach","menu_pointer","mousePressed","mouseReleased","detach"]);
+ const r=await nativeAdapter({chromeApi}).control(ctx,{},"menu");assert.deepEqual(r,{state:"blocked",reason:"window_not_focused",preInput:true});assert.deepEqual(calls,[]);
 });
 test("11G4G CDP press rejection is uncertain, never pre-input",async()=>{
  const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"};let n=0;
@@ -234,13 +234,13 @@ test("11G5A5 real character name CSS class, exact old value and save button are 
  }finally{global.document=old.doc;global.getComputedStyle=old.style;if(old.key===undefined)delete global.__peruziniNpcCreate11D;else global.__peruziniNpcCreate11D=old.key}
 });
 
-test("11G5A7 naming refocuses only the authorized active window, refuses failed focus and revoked scope",async()=>{
+test("11G7C naming does not refocus the window",async()=>{
  const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"};
  for(const why of ["ok","inactive","permission","focus","revoked"]){
   let focused=false,focus=0,scope=0,injects=0,sent=0;
   const api={tabs:{get:async()=>({...ctx,active:why!=="inactive"})},windows:{get:async()=>({focused}),update:async(id,p)=>{assert.equal(id,2);assert.deepEqual(p,{focused:true});focus++;focused=why!=="focus"}},permissions:{contains:async()=>why!=="permission"},scripting:{executeScript:async o=>{injects++;assert.equal(focused,true);return [{frameId:0,result:{state:"blocked",reason:"name_control_unverified"}}]}},debugger:{attach:async()=>{throw Error("must not attach")},sendCommand:async()=>{sent++}}};
   const r=await nativeAdapter({chromeApi:api}).control(ctx,{kind:"npc",newId:"new",name:"Final",observedName:"Placeholder",deadline:Date.now()+30000},"name",async()=>++scope<2||why!=="revoked");
-  assert.equal(r.reason,{ok:"name_control_unverified",inactive:"name_tab_changed",permission:"name_debugger_permission_missing",focus:"name_window_not_focused",revoked:"name_scope_changed"}[why]);assert.equal(focus,["ok","focus","revoked"].includes(why)?1:0);assert.equal(injects,why==="ok"?1:0);assert.equal(sent,0);
+  assert.equal(r.reason,{ok:"name_window_not_focused",inactive:"name_tab_changed",permission:"name_debugger_permission_missing",focus:"name_window_not_focused",revoked:"name_window_not_focused"}[why]);assert.equal(focus,0);assert.equal(injects,0);assert.equal(sent,0);
  }
 });
 test("11G5A7 initial NPC launcher is scoped to exact sheet and refuses ambiguous or obstructed buttons",()=>{

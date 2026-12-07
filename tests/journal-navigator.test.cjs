@@ -6,9 +6,9 @@ const keys={npctrait:"npcTraits",npcaction:"npcActions",npcbonusaction:"npcBonus
 const snap={identity:{...target,characterName:member.characterName},sections:{npcCombat:{npc_ac:"12"}},repeated:Object.fromEntries(Object.values(keys).map(k=>[k,{status:"not-observed",rows:[]}])),coverage:{sheetMode:"npc",npcNativeRows:Object.keys(keys).map(section=>({section,count:0,rows:[],truncated:false}))}};
 function fixture(opts={}){
  let open=!!opts.adopt,claimed=false,sheetActive=!!opts.adopt,reads=0,calls=[],checks=0,token=0;
- const tab={id:1,windowId:2,url:context.url,active:true};
- const chromeApi={tabs:{get:async()=>tab},scripting:{executeScript:async({func,args,target:frame})=>{
-  assert.equal(func,controlJournal);assert.deepEqual(frame,{tabId:1,frameIds:[0]});const [raw,mode]=args,a=JSON.parse(raw);assert.equal(a.characterId,"npc-a");assert.equal(a.folderId,"folder-a");calls.push(mode);
+ const documentId="11111111-1111-1111-1111-111111111111",tab={id:1,windowId:2,url:context.url,active:!opts.background};
+ const chromeApi={tabs:{get:async()=>tab},windows:{get:async()=>({state:opts.minimized?"minimized":"normal"})},scripting:{executeScript:async({func,args,target:frame})=>{
+  assert.equal(func,controlJournal);assert.deepEqual(frame,opts.background?{tabId:1,documentIds:[documentId]}:{tabId:1,frameIds:[0]});const [raw,mode]=args,a=JSON.parse(raw);assert.equal(a.characterId,"npc-a");assert.equal(a.folderId,"folder-a");calls.push(mode);
   let state="ready",reason;
   if(mode==="idle"&&open){state="blocked";reason="dialog_already_open"}
   if(mode==="open"){open=true;claimed=false;sheetActive=!opts.needsTab;state="dispatched"}
@@ -17,11 +17,11 @@ function fixture(opts={}){
   if(mode==="verify")assert.ok(open&&claimed);
   if(mode==="close"){assert.ok(open&&claimed);if(opts.closeThrow)throw Error("Frame was removed");open=false;state="dispatched"}
   if(mode==="wait_closed")state="closed";
-  return [{frameId:0,result:{state,reason}}];
+  return [{frameId:0,documentId:opts.wrongDocument?"other":documentId,result:{state,reason}}];
  }}};
  const reader={scan:async()=>({resolved:open&&sheetActive?{status:"identified-candidate",candidateCount:1,identity:{...target,characterId:opts.wrongIdentity?"foreign":"npc-a",characterName:member.characterName,sheetMode:opts.pc?"pc":"npc"}}:{status:"unknown",candidateCount:opts.preexisting?1:0}}),read:async(_t,_s,check)=>{await check();reads++;if(opts.readThrow)throw Error("Campos indisponíveis.");return reads===2&&opts.changed?{...snap,sections:{npcCombat:{npc_ac:"13"}}}:snap}};
- const nav=createNavigator({chromeApi,reader,identity:{targetMatches:(s,t)=>s.identity?.campaignId===t.campaignId&&s.identity?.characterId===t.characterId},enabled:async()=>true,grantCurrent:async()=>!opts.revoke||++checks<opts.revoke,clock:()=>now,sleep:async()=>{},nonce:()=>"token-"+(++token),inventory:async()=>opts.moved?{...p,members:[]}:p,scopeCheck:opts.scopeCheck??null});
- return {nav,calls,reads:()=>reads};
+ const nav=createNavigator({chromeApi,reader,identity:{targetMatches:(s,t)=>s.identity?.campaignId===t.campaignId&&s.identity?.characterId===t.characterId},enabled:async()=>true,grantCurrent:async()=>!opts.revoke||++checks<opts.revoke,clock:()=>now,sleep:async()=>{},nonce:()=>"token-"+(++token),inventory:async()=>opts.moved?{...p,members:[]}:p,scopeCheck:opts.scopeCheck??(opts.background?async()=>true:null)});
+ return {nav,calls,reads:()=>reads,backgroundGrant:{...grant,persistent:true,context:{...context,background:true,topDocumentId:documentId}}};
 }
 test("10B two exact native opens, identity reads and closes prove equal reopened data",async()=>{
  const f=fixture(),r=await f.nav.roundTrip(grant,target);assert.equal(r.state,"verified");assert.equal(r.persistenceConfirmed,true);assert.equal(f.reads(),2);assert.equal(f.calls.filter(x=>x==="open").length,2);assert.equal(f.calls.filter(x=>x==="close").length,2);
@@ -113,3 +113,6 @@ test("10G6 failure to close a verified operation is not reported as success",asy
 });
 
 test("11B injected folder policy permits only verified NPC mode; PC never reaches operation",async()=>{for(const [pc,allow] of [[true,true],[false,false],[false,true]]){const f=fixture({pc,scopeCheck:async()=>allow});let n=0;const r=await f.nav.roundTrip(grant,target,async()=>{n++;return {status:"ok",data:{}}});assert.equal(n,!pc&&allow?1:0);assert.equal(r.state,!pc&&allow?"verified":"blocked");}});
+
+test("11G7C journal navigation accepts only pinned inactive document with persistent scope",async()=>{const f=fixture({background:true});const r=await f.nav.roundTrip(f.backgroundGrant,target);assert.equal(r.state,"verified");});
+test("11G7C journal blocks a changed top document or minimized window",async()=>{for(const opts of [{background:true,wrongDocument:true},{background:true,minimized:true}]){const f=fixture(opts);const r=await f.nav.roundTrip(f.backgroundGrant,target);assert.notEqual(r.state,"verified");assert.ok(!f.calls.includes("open"));}});

@@ -5,10 +5,10 @@ const edits=[{section:null,rowId:null,field:"charisma",before:"17",after:"18"},{
 const base={version:"r20-bridge-1",requestId:"12345678-abcd-1234-abcd-123456789abc",target,issuedAt:now,expiresAt:now+120000};
 const cmd={...base,type:"edit_sheet_fields",edits};
 const create={action:"create",section:"spell-cantrip",rowId:null,anchorField:null,anchorValue:null},remove={action:"remove",section:"spell-cantrip",rowId:"fixture-new",anchorField:"spellname",anchorValue:"Fixture"};
-function setup({keyboard=false,focusFail=false,commitMisses=0,postMisses=0,postAmbiguous=false,loseWindow=false}={}){
+function setup({keyboard=false,focusFail=false,commitMisses=0,postMisses=0,postAmbiguous=false,loseWindow=false,background=false}={}){
  const state={},tab={id:1,windowId:2,url:"https://app.roll20.net/editor/",active:true};
- let focused=null,focusRow=null,rows=[],enabled=true,attached=false,inputs=0,windowFocused=true,activations=0,failActivation=false,mouseClicks=0,tabsSent=0,postProbes=0,commitProbes=0;const sheetIdentity=keyboard?{...i,sheetMode:"npc"}:i;
- const values=new Map(edits.map(e=>[e.field,e.before]));
+ let focused=null,focusRow=null,rows=[],enabled=true,attached=false,inputs=0,windowFocused=true,activations=0,failActivation=false,mouseClicks=0,tabsSent=0,postProbes=0,commitProbes=0;const sheetIdentity=(keyboard||background)?{...i,sheetMode:"npc"}:i;
+ const topDoc="11111111-1111-1111-1111-111111111111",sheetDoc="22222222-2222-2222-2222-222222222222";let liveSheetDoc=sheetDoc;const values=new Map(edits.map(e=>[e.field,e.before]));
  const chromeApi={
   storage:{session:{async get(k){return {[k]:state[k]}},async set(v){Object.assign(state,v)},async remove(k){delete state[k]}}},
   permissions:{contains:async()=>enabled},tabs:{query:async()=>[tab],get:async()=>tab,update:async(id,p)=>{assert.equal(id,1);tab.active=p.active;activations++;}},windows:{get:async()=>({focused:windowFocused}),update:async(id,p)=>{assert.equal(id,2);if(!failActivation)windowFocused=p.focused;activations++;}},
@@ -16,7 +16,7 @@ function setup({keyboard=false,focusFail=false,commitMisses=0,postMisses=0,postA
    const [identity,wire,mode,expected]=args;
    const e=func.name==="control"?JSON.parse(wire):wire;
    if(func.name==="control"){assert.equal(typeof wire,"string");assert.deepEqual(e.section===null?[e.section,e.rowId]:[typeof e.section,typeof e.rowId],e.section===null?[null,null]:["string","string"]);}
-   if(func.name==="mapFramePoint")return [{frameId:0,result:{status:"ready",x:e.x+100,y:e.y+100}}];
+   if(func.name==="mapFramePoint")return [{frameId:0,documentId:topDoc,result:{status:"ready",x:e.x+100,y:e.y+100}}];
    let result;
    if(func.name==="controlRow"){
     if(mode==="point")focusRow=e;
@@ -36,7 +36,7 @@ function setup({keyboard=false,focusFail=false,commitMisses=0,postMisses=0,postA
      if(loseWindow)windowFocused=false;
     }
    }
-   return [{frameId:7,result}];
+   return [{frameId:7,documentId:liveSheetDoc,result}];
   }},
   debugger:{async attach(d){assert.equal(d.tabId,1);attached=true},async sendCommand(d,method,p){
     assert.equal(d.tabId,1);assert.ok(attached);
@@ -46,9 +46,9 @@ function setup({keyboard=false,focusFail=false,commitMisses=0,postMisses=0,postA
     if(method==="Input.dispatchMouseEvent"&&p.type==="mouseReleased"&&focusRow){inputs++;rows=focusRow.action==="create"?[...rows,"fixture-new"]:rows.filter(x=>x!==focusRow.rowId);}
    },async detach(){attached=false}}
  };
- const reader={scan:async()=>({resolved:{identity:sheetIdentity}})};
+ const reader={scan:async()=>({resolved:{identity:sheetIdentity},documents:{0:topDoc,7:liveSheetDoc}})};
  const writer=createWriter({chromeApi,reader,identity:{targetMatches:(r,t)=>r.identity.campaignId===t.campaignId&&r.identity.characterId===t.characterId},enabled:async()=>enabled,clock:()=>now,sleep:async()=>{}});
- return {writer,values,tabsSent:()=>tabsSent,postProbes:()=>postProbes,commitProbes:()=>commitProbes,mouseClicks:()=>mouseClicks,inputs:()=>inputs,attached:()=>attached,deny:()=>enabled=false,blur:()=>{tab.active=false;windowFocused=false},activations:()=>activations,failActivation:()=>{failActivation=true;windowFocused=false}};
+ return {writer,values,backgroundOptions:{background:true,tabId:1,windowId:2,url:tab.url,topDocumentId:topDoc},replaceDocument:()=>liveSheetDoc="33333333-3333-3333-3333-333333333333",freeze:()=>tab.frozen=true,tabsSent:()=>tabsSent,postProbes:()=>postProbes,commitProbes:()=>commitProbes,mouseClicks:()=>mouseClicks,inputs:()=>inputs,attached:()=>attached,deny:()=>enabled=false,blur:()=>{tab.active=false;windowFocused=false},activations:()=>activations,failActivation:()=>{failActivation=true;windowFocused=false}};
 }
 test("same typed contract covers inventory, spells, attributes and other sections",async()=>{
  const server=await import("../site/edit-contract.mjs");
@@ -79,10 +79,10 @@ test("generic repeating rows can be created or removed, native row result not pe
 });
 test("permission loss and cancellation prevent input",async()=>{const s=setup();await s.writer.arm();s.deny();assert.equal((await s.writer.execute(cmd)).status,"error");assert.equal(s.inputs(),0);});
 
-test("only granted editor is activated when chat or another tab has focus",async()=>{
+test("foreground mode never activates editor when another tab has focus",async()=>{
  const s=setup();await s.writer.arm();s.blur();
  const result=await s.writer.execute(cmd);
- assert.equal(result.status,"ok");assert.equal(s.activations(),2);assert.equal(s.inputs(),3);
+ assert.equal(result.error,"precondition:activation:editor_not_active");assert.equal(s.activations(),0);assert.equal(s.inputs(),0);
 });
 test("failure to regain focus reports exact stage and never types",async()=>{
  const s=setup();await s.writer.arm();s.failActivation();
@@ -100,3 +100,6 @@ test("10G5A delayed commit and post-input recover without retyping",async()=>{co
 test("10G5A persistent mismatch stops before next field",async()=>{const s=setup({keyboard:true,commitMisses:99});await s.writer.arm();const r=await s.writer.execute(cmd);assert.equal(r.error,"write_uncertain_read_before_retry:commit_input:native_value_not_confirmed");assert.equal(s.inputs(),1);assert.equal(s.tabsSent(),0);assert.equal(s.commitProbes(),5);});
 test("10G5A ambiguous readback stops immediately",async()=>{const s=setup({keyboard:true,postAmbiguous:true});await s.writer.arm();const r=await s.writer.execute(cmd);assert.equal(r.error,"write_uncertain_read_before_retry:post_input:native_value_not_confirmed");assert.equal(s.inputs(),1);assert.equal(s.postProbes(),1);assert.equal(s.writer.diagnostic().reason,"control_ambiguous");});
 test("10G5A focus loss prevents further input",async()=>{const s=setup({keyboard:true,postMisses:1,loseWindow:true});await s.writer.arm();const r=await s.writer.execute(cmd);assert.equal(r.error,"write_uncertain_read_before_retry:post_input:window_not_focused");assert.equal(s.inputs(),1);assert.equal(s.postProbes(),1);});
+
+test("11G7C background existing NPC writes without tab or window activation",async()=>{const s=setup({background:true});s.blur();assert.equal((await s.writer.arm(s.backgroundOptions)).state,"write_enabled");const r=await s.writer.execute({...cmd,edits:[edits[0]]});assert.equal(r.status,"ok");assert.equal(s.inputs(),1);assert.equal(s.activations(),0);assert.equal(s.attached(),false);});
+test("11G7C replaced document or frozen tab fails without native input",async()=>{for(const change of [s=>s.replaceDocument(),s=>s.freeze()]){const s=setup({background:true});await s.writer.arm(s.backgroundOptions);change(s);const r=await s.writer.execute({...cmd,edits:[edits[0]]});assert.equal(r.status,"error");assert.equal(s.inputs(),0);assert.equal(s.activations(),0);}});

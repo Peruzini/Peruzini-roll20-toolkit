@@ -518,12 +518,7 @@ function nativeAdapter({chromeApi,reader,identity,observeNaming=null,journalCont
      if(!await sameTab())return blocked("name_tab_changed");
      if(!await chromeApi.permissions.contains({permissions:["debugger"]}))return blocked("name_debugger_permission_missing");
      if(!await beforeInput())return blocked("name_scope_changed");
-     if(!(await chromeApi.windows.get(ctx.windowId)).focused){
-      if(!await sameTab())return blocked("name_tab_changed");
-      await chromeApi.windows.update(ctx.windowId,{focused:true});
-      if(!(await chromeApi.windows.get(ctx.windowId)).focused)return blocked("name_window_not_focused");
-      if(!await beforeInput())return blocked("name_scope_changed");
-     }
+     if(!(await chromeApi.windows.get(ctx.windowId)).focused)return blocked("name_window_not_focused");
      if(!await current())return blocked("name_context_changed");
      const bound=await inject(ctx,controlCreation,[a,"name"]);
      if(bound?.state!=="npc_name_bound")return bound??blocked("name_control_unverified");
@@ -572,15 +567,9 @@ function nativeAdapter({chromeApi,reader,identity,observeNaming=null,journalCont
    const sameTab=async()=>{const t=await chromeApi.tabs.get(ctx.tabId);return t.active&&t.windowId===ctx.windowId&&t.url===ctx.url};
    try{
     if(!await sameTab()||!await chromeApi.permissions.contains({permissions:["debugger"]}))return blocked("parent_pointer_changed");
-    // Focus only the already authorized, active editor window. Never switch
-    // tabs or open another window. Measure the header after bringing it forward.
-    let w=await chromeApi.windows.get(ctx.windowId);
-    if(!w.focused){
-     if(!await sameTab())return blocked("parent_pointer_changed");
-     await chromeApi.windows.update(ctx.windowId,{focused:true});
-     w=await chromeApi.windows.get(ctx.windowId);
-    }
-    if(!w.focused)return blocked("window_not_focused");
+    // Creation remains foreground-only until its separate background homologation.
+    // Never bring a window forward automatically.
+    if(!(await chromeApi.windows.get(ctx.windowId)).focused)return blocked("window_not_focused");
     if(!await sameTab())return blocked("parent_pointer_changed");
     const p=await inject(ctx,controlCreation,[a,"menu"]);
     if(p?.state!=="menu_pointer")return blocked(p?.reason??"native_control_unverified");
@@ -637,12 +626,9 @@ function nativeAdapter({chromeApi,reader,identity,observeNaming=null,journalCont
     if(!await sameIdentity())return blocked("mode_identity_preflight");
     if(!await sameTab())return blocked("mode_tab_changed");
     if(!await chromeApi.permissions.contains({permissions:["debugger"]}))return blocked("mode_debugger_permission");
-    // Focus only the same active authorized window, as in the homologated name path.
+    // Conversion remains foreground-only; never activate the window.
     stage="mode_focus_failed";
-    if(!(await chromeApi.windows.get(ctx.windowId)).focused){
-     if(!await sameTab()||!await guard())return blocked("mode_scope_before_focus");
-     await chromeApi.windows.update(ctx.windowId,{focused:true});
-    }
+    if(!(await chromeApi.windows.get(ctx.windowId)).focused)return blocked("mode_window_not_focused");
     let reason=await current();if(reason)return blocked(reason);
     // Startup may expose the default PC markers before the launcher is interactable.
     // Poll only read/bind preflight, never dispatch during settling; exact identity and scope on every sample.

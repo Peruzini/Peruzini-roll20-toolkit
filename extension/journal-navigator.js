@@ -173,7 +173,9 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
    if(clock()>=deadline||!await enabled()||!await grantCurrent(grant))throw Error("grant_revoked_or_expired");
    const t=await chromeApi.tabs.get(grant.context.tabId);
    const permitted=scopeCheck?await scopeCheck(grant,target):scope.permits(grant,await inventory(),target,{tabId:t.id,windowId:t.windowId,url:t.url},clock());
-   if(!permitted||!t.active)throw Error("scope_changed");
+   const background=grant.persistent===true&&grant.context.background===true;
+   if(!permitted||(!background&&!t.active)||t.discarded||t.frozen||t.id!==grant.context.tabId||t.windowId!==grant.context.windowId||t.url!==grant.context.url)throw Error("scope_changed");
+   if(background&&(!scopeCheck||typeof grant.context.topDocumentId!=="string"||(await chromeApi.windows.get(t.windowId)).state==="minimized"))throw Error("background_context_unverified");
    return t;
   };
   const member=grant?.members?.find(m=>m.characterId===target?.characterId);
@@ -181,8 +183,8 @@ function createNavigator({chromeApi,reader,identity,enabled,grantCurrent,clock=D
   const call=async(mode,token)=>{
    mark("guard_"+mode);const t=await requireLive();mark("dom_"+mode);
    const raw=JSON.stringify({folderId:grant.folderId,characterId:target.characterId,characterName:member.characterName,nonce:token,deadline});
-   const r=await chromeApi.scripting.executeScript({target:{tabId:t.id,frameIds:[0]},func:controlJournal,args:[raw,mode]});
-   if(r.length!==1||r[0].frameId!==0||!r[0].result)throw Error("frame_unverified");
+   const r=await chromeApi.scripting.executeScript({target:{tabId:t.id,...(grant.context.background===true?{documentIds:[grant.context.topDocumentId]}:{frameIds:[0]})},func:controlJournal,args:[raw,mode]});
+   if(r.length!==1||r[0].frameId!==0||!r[0].result||grant.context.background===true&&r[0].documentId!==grant.context.topDocumentId)throw Error("frame_unverified");
    const v=r[0].result;
    if(v.structure&&["settle","sheet"].includes(mode)){
     const bucket=dialogStructure[cycle];

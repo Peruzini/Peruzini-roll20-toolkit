@@ -291,7 +291,7 @@ function control(identity,edit,mode,expected,deadline){
   if(document.activeElement===e)e.blur();
   return {status:"ready",kind,optionIndex};
  }
- if(mode==="focus"){e.scrollIntoView({block:"nearest",inline:"nearest"});window.focus();e.focus({preventScroll:true});}
+ if(mode==="focus"){e.scrollIntoView({block:"nearest",inline:"nearest"});e.focus({preventScroll:true});}
  if(mode==="focus"||mode==="focused"){
   if(document.activeElement!==e)return fail("active_element_mismatch");
   if(!document.hasFocus())return fail("document_not_focused");
@@ -392,7 +392,7 @@ function controlRow(identity,action,mode,deadline){
   }
   return fail("row_pointer_obstructed");
  }
- if(mode==="focus"){b.scrollIntoView({block:"nearest",inline:"nearest"});window.focus();b.focus({preventScroll:true});}
+ if(mode==="focus"){b.scrollIntoView({block:"nearest",inline:"nearest"});b.focus({preventScroll:true});}
  if(mode==="focus"||mode==="focused"){
   if(document.activeElement!==b)return fail("active_element_mismatch");
   if(!document.hasFocus())return fail("document_not_focused");
@@ -421,24 +421,30 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
  let flight=Promise.resolve(),lastDiagnostic=null;const serial=fn=>{const p=flight.then(fn,fn);flight=p.catch(()=>{});return p;};
  const editor=url=>{try{const u=new URL(url);return u.origin==="https://app.roll20.net"&&/^\/editor(?:\/|$)/.test(u.pathname)}catch{return false}};
  const match=(a,b)=>a&&b&&a.campaignId===b.campaignId&&a.characterId===b.characterId;
- async function context(deadline){
+ const docId=x=>typeof x==="string"&&/^[a-f0-9-]{32,36}$/i.test(x);
+ const documents=(scan,i)=>({top:scan.documents?.[0],sheet:scan.documents?.[i.frameId]});
+ const readyTab=t=>t&&!t.discarded&&!t.frozen;
+ async function context(deadline,background=false){
   if(clock()>=deadline||!await enabled()||!await chromeApi.permissions.contains({origins:["https://app.roll20.net/*"]}))throw Error("access");
   const tabs=(await chromeApi.tabs.query({url:"https://app.roll20.net/*"})).filter(t=>editor(t.url));
   if(tabs.length!==1)throw Error("editor_not_unique");
   const t=tabs[0];
-  // Activate the editor only after the exact granted identity has been verified.
+  if(!readyTab(t))throw Error("editor_unavailable");
+  // Resolve the exact identity without activating a tab or window.
   const first=await reader.scan(t.id),i=first.resolved?.identity;
   if(!i||!identity.targetMatches(first.resolved,i))throw Error("identity");
-  return {t,i};
+  const docs=documents(first,i);
+  if(background&&(i.sheetMode!=="npc"||!docId(docs.top)||!docId(docs.sheet)))throw Error("background_document_unverified");
+  return {t,i,background,docs};
  }
  async function activate(c,g){
   const grant=(await store.get(KEY))[KEY],t=await chromeApi.tabs.get(c.t.id);
-  if(!grant||grant.sessionId!==g.sessionId||t.url!==c.t.url||t.windowId!==c.t.windowId)throw Error("context_changed");
-  if(!t.active)await chromeApi.tabs.update(t.id,{active:true});
+  if(!grant||grant.sessionId!==g.sessionId||t.id!==c.t.id||t.url!==c.t.url||t.windowId!==c.t.windowId)throw Error("context_changed");
+  if(!readyTab(t))throw Error("editor_unavailable");
   const w=await chromeApi.windows.get(t.windowId);
-  if(!w.focused)await chromeApi.windows.update(t.windowId,w.state==="minimized"?{focused:true,state:"normal"}:{focused:true});
-  for(let n=0;n<5;n++){const live=await chromeApi.tabs.get(t.id),win=await chromeApi.windows.get(t.windowId);if(live.active&&win.focused)return;await new Promise(resolve=>setTimeout(resolve,120));}
-  throw Error("window_not_focused");
+  if(c.background){if(w.state==="minimized")throw Error("background_minimized");return;}
+  if(!t.active)throw Error("editor_not_active");
+  if(!w.focused)throw Error("window_not_focused");
  }
  async function verify(c,deadline,g){
   if(clock()>=deadline)throw Error("command_expired");
@@ -447,21 +453,26 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
   if(!await chromeApi.permissions.contains({permissions:["debugger"]}))throw Error("debugger_permission_missing");
   const grant=(await store.get(KEY))[KEY],t=await chromeApi.tabs.get(c.t.id);
   if(!grant||grant.sessionId!==g.sessionId||!await authorize(g.target))throw Error("write_session_revoked");
-  if(t.url!==c.t.url||t.windowId!==c.t.windowId)throw Error("context_changed");
-  if(!t.active)throw Error("editor_not_active");
-  const w=await chromeApi.windows.get(t.windowId);if(!w.focused)throw Error("window_not_focused");
+  if(t.id!==c.t.id||t.url!==c.t.url||t.windowId!==c.t.windowId)throw Error("context_changed");
+  if(!readyTab(t))throw Error("editor_unavailable");
+  const w=await chromeApi.windows.get(t.windowId);
+  if(c.background){if(w.state==="minimized")throw Error("background_minimized");}
+  else {if(!t.active)throw Error("editor_not_active");if(!w.focused)throw Error("window_not_focused");}
   const fresh=await reader.scan(t.id),i=fresh.resolved?.identity;
   if(!identity.targetMatches(fresh.resolved,c.i)||i.frameId!==c.i.frameId||i.frameName!==c.i.frameName||i.characterName!==c.i.characterName||i.sheetMode!==c.i.sheetMode)throw Error("identity");
+  if(c.background){const d=documents(fresh,i);if(d.top!==c.docs.top||d.sheet!==c.docs.sheet||g.topDocumentId!==d.top||g.sheetDocumentId!==d.sheet)throw Error("background_document_changed");}
  }
+ const targetFrame=(c,frameId)=>({tabId:c.t.id,...(c.background?{documentIds:[frameId===0?c.docs.top:c.docs.sheet]}:{frameIds:[frameId]})});
+ const matchedFrame=(c,out,frameId)=>out.length===1&&out[0].frameId===frameId&&(!c.background||out[0].documentId===(frameId===0?c.docs.top:c.docs.sheet));
  async function locate(c,e,mode,expected,deadline){
-  const out=await chromeApi.scripting.executeScript({target:{tabId:c.t.id,frameIds:[c.i.frameId]},func:control,args:[c.i,JSON.stringify(e),mode,expected,deadline]});
-  return out.length===1&&out[0].frameId===c.i.frameId?out[0].result:{status:"blocked",reason:"frame"};
+  const out=await chromeApi.scripting.executeScript({target:targetFrame(c,c.i.frameId),func:control,args:[c.i,JSON.stringify(e),mode,expected,deadline]});
+  return matchedFrame(c,out,c.i.frameId)?out[0].result:{status:"blocked",reason:"frame"};
  }
  async function pointer(c,p){
   if(!p||![p.x,p.y,p.width,p.height].every(Number.isFinite))throw Error("pointer_invalid");
   if(c.i.frameId===0)return {x:p.x,y:p.y};
-  const out=await chromeApi.scripting.executeScript({target:{tabId:c.t.id,frameIds:[0]},func:mapFramePoint,args:[c.i,p]});
-  const v=out.length===1&&out[0].frameId===0?out[0].result:null;
+  const out=await chromeApi.scripting.executeScript({target:targetFrame(c,0),func:mapFramePoint,args:[c.i,p]});
+  const v=matchedFrame(c,out,0)?out[0].result:null;
   if(v?.status!=="ready")throw Error(v?.reason||"pointer_frame_unavailable");
   return {x:v.x,y:v.y};
  }
@@ -469,12 +480,14 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
  return {
   clear,
   diagnostic:()=>lastDiagnostic?{...lastDiagnostic}:null,
-  arm:()=>serial(async()=>{
+  arm:(options=null)=>serial(async()=>{
    await clear();
-   const c=await context(clock()+60000);
+   const background=options?.background===true;
+   const c=await context(clock()+60000,background);
+   if(background&&(options.tabId!==c.t.id||options.windowId!==c.t.windowId||options.url!==c.t.url||options.topDocumentId!==c.docs.top))return {state:"write_blocked"};
    if(!await authorize(c.i))return {state:"write_blocked"};
    if(!await chromeApi.permissions.contains({permissions:["debugger"]}))return {state:"permission_required"};
-   const grant={sessionId:crypto.randomUUID(),target:{campaignId:c.i.campaignId,characterId:c.i.characterId},tabId:c.t.id,windowId:c.t.windowId,url:c.t.url,frameName:c.i.frameName,characterName:c.i.characterName,sheetMode:c.i.sheetMode??null};
+   const grant={sessionId:crypto.randomUUID(),target:{campaignId:c.i.campaignId,characterId:c.i.characterId},tabId:c.t.id,windowId:c.t.windowId,url:c.t.url,frameName:c.i.frameName,characterName:c.i.characterName,sheetMode:c.i.sheetMode??null,...(background?{background:true,topDocumentId:c.docs.top,sheetDocumentId:c.docs.sheet}:{})};
    await store.set({[KEY]:grant});return {state:"write_enabled",characterName:c.i.characterName};
   }),
   sessionMarker:async target=>{const g=(await store.get(KEY))[KEY];return g&&match(g.target,target)?g.sessionId:null;},
@@ -493,12 +506,13 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
     lastDiagnostic={index,reason:p.reason??"accessible",hits:Array.isArray(d.hits)?d.hits.filter(h=>allowed.has(h)).slice(0,12):[],accessibleSamples:Number.isInteger(d.accessibleSamples)?d.accessibleSamples:0,underlaySamples:Number.isInteger(d.underlaySamples)?d.underlaySamples:0,...(["pointer","keyboard"].includes(d.route)?{route:d.route}:{}),...(["center","nearest","start","end"].includes(d.alignment)?{alignment:d.alignment}:{})};
    };
    try{
-    const c=await context(cmd.expiresAt);
+    const c=await context(cmd.expiresAt,g.background===true);
+    if(c.background&&(g.topDocumentId!==c.docs.top||g.sheetDocumentId!==c.docs.sheet))return reject("background_document_changed");
     if(!match(c.i,cmd.target)||c.t.id!==g.tabId||c.t.windowId!==g.windowId||c.t.url!==g.url||c.i.frameName!==g.frameName||c.i.characterName!==g.characterName||(c.i.sheetMode??null)!==(g.sheetMode??null))return reject("identity_changed");
     phase="activation";await activate(c,g);
     phase="verification";await verify(c,cmd.expiresAt,g);
     // Validate the whole batch before any edit. Exact controls; reveal only native presentation toggles.
-    const rowLocate=async mode=>{const out=await chromeApi.scripting.executeScript({target:{tabId:c.t.id,frameIds:[c.i.frameId]},func:controlRow,args:[c.i,cmd.rowAction,mode,cmd.expiresAt]});return out.length===1&&out[0].frameId===c.i.frameId?out[0].result:{status:"blocked",reason:"frame"};};
+    const rowLocate=async mode=>{const out=await chromeApi.scripting.executeScript({target:targetFrame(c,c.i.frameId),func:controlRow,args:[c.i,cmd.rowAction,mode,cmd.expiresAt]});return matchedFrame(c,out,c.i.frameId)?out[0].result:{status:"blocked",reason:"frame"};};
     const prepareField=async e=>{
      let p=await locate(c,e,"prepare",e.before,cmd.expiresAt);
      if(p?.status!=="opening")return p;
@@ -535,7 +549,7 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
     }
     phase="debugger_attach";
     const debugTarget={tabId:c.t.id};await chromeApi.debugger.attach(debugTarget,"1.3");dbg=debugTarget;
-    const send=(method,params)=>chromeApi.debugger.sendCommand(dbg,method,params);
+    const send=async(method,params)=>{if(c.background)await verify(c,cmd.expiresAt,g);return chromeApi.debugger.sendCommand(dbg,method,params);};
     const click=async p=>{
      await send("Input.dispatchMouseEvent",{type:"mousePressed",x:p.x,y:p.y,button:"left",buttons:1,clickCount:1});
      await send("Input.dispatchMouseEvent",{type:"mouseReleased",x:p.x,y:p.y,button:"left",buttons:0,clickCount:1});
@@ -581,6 +595,7 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
      if(v.kind==="checkbox"||v.kind==="radio"){phase="native_input";attempted=true;await click(mappedAgain);}
      else {
       if(v.route==="keyboard"){
+       if(c.background)throw Error("background_keyboard_route_unverified");
        if(v.kind!=="text"||c.i.sheetMode!=="npc")throw Error("field_keyboard_route_changed");
        phase="field_focus";
        const k=await locate(c,e,"keyboard_focus",e.before,cmd.expiresAt);
@@ -645,7 +660,7 @@ function createWriter({chromeApi,reader,identity,enabled,authorize=async()=>true
     }
     return {...base,status:"ok",data:{stage:"native_input_observed",persistenceConfirmed:false,results},error:null};
    }catch(e){
-    const known=new Set(["access","editor_not_unique","editor_not_active","identity","context_changed","command_expired","read_disabled","roll20_permission_missing","debugger_permission_missing","write_session_revoked","window_not_focused","field_focus_lost","field_active_element_mismatch","field_document_not_focused","field_control_pointer_obstructed","field_pointer_inventorysubflag","field_pointer_options_flag","field_pointer_details_flag","field_pointer_other_control","field_pointer_outside_viewport","field_pointer_overlay","field_owner_page_ambiguous","field_pointer_moved","field_pointer_failed","pointer_invalid","sheet_iframe_not_unique","sheet_iframe_identity_mismatch","sheet_iframe_size_mismatch","sheet_iframe_geometry","sheet_iframe_obstructed","pointer_frame_unavailable","field_current_value_mismatch","field_control_not_unique_or_visible","field_control_unavailable","field_focus_failed","field_focus_changed","field_keyboard_focus_unconfirmed","field_keyboard_route_changed","field_not_found","field_control_hidden_or_readonly","field_control_readonly","field_owner_page_hidden","field_section_simple_mode","field_presentation_open_but_hidden","field_presentation_flag_closed","field_presentation_flag_not_found","field_presentation_control_ambiguous","field_control_ambiguous","field_npc_open_edit_panel","field_npc_presentation_toggle_hidden","field_npc_row_section_not_allowed","field_pointer_npc_options_flag","field_scope_invalid","field_sheet_mode_changed","field_npc_mode_required","field_npc_field_not_allowed","native_value_not_confirmed","row_change_not_observed","row_inspection_failed","unexpected_row_delta"]);
+    const known=new Set(["editor_unavailable","background_document_unverified","background_document_changed","background_minimized","background_keyboard_route_unverified","access","editor_not_unique","editor_not_active","identity","context_changed","command_expired","read_disabled","roll20_permission_missing","debugger_permission_missing","write_session_revoked","window_not_focused","field_focus_lost","field_active_element_mismatch","field_document_not_focused","field_control_pointer_obstructed","field_pointer_inventorysubflag","field_pointer_options_flag","field_pointer_details_flag","field_pointer_other_control","field_pointer_outside_viewport","field_pointer_overlay","field_owner_page_ambiguous","field_pointer_moved","field_pointer_failed","pointer_invalid","sheet_iframe_not_unique","sheet_iframe_identity_mismatch","sheet_iframe_size_mismatch","sheet_iframe_geometry","sheet_iframe_obstructed","pointer_frame_unavailable","field_current_value_mismatch","field_control_not_unique_or_visible","field_control_unavailable","field_focus_failed","field_focus_changed","field_keyboard_focus_unconfirmed","field_keyboard_route_changed","field_not_found","field_control_hidden_or_readonly","field_control_readonly","field_owner_page_hidden","field_section_simple_mode","field_presentation_open_but_hidden","field_presentation_flag_closed","field_presentation_flag_not_found","field_presentation_control_ambiguous","field_control_ambiguous","field_npc_open_edit_panel","field_npc_presentation_toggle_hidden","field_npc_row_section_not_allowed","field_pointer_npc_options_flag","field_scope_invalid","field_sheet_mode_changed","field_npc_mode_required","field_npc_field_not_allowed","native_value_not_confirmed","row_change_not_observed","row_inspection_failed","unexpected_row_delta"]);
     const reason=known.has(e?.message)||/^field_npc_(?:scalar|row)_field_not_allowed:[a-z][a-z0-9_]{0,127}$/.test(e?.message||"")?e.message:phase==="debugger_attach"?"debugger_attach_failed":"operation_failed";
     return reject((attempted?"write_uncertain_read_before_retry":"precondition")+":"+phase+":"+reason);
    }

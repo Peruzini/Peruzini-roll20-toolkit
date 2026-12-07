@@ -137,7 +137,7 @@ function createController({chromeApi,enabled,writer,manualExecute,navigatorFacto
    const r=await nav.roundTrip(g,c.target,async (guard,deadline)=>{
     await guard();if(!await authorize(c.target))throw Error("grant_revoked");
     if(c.type!=="read_open_sheet"){
-     const a=await writer.arm();if(a?.state!=="write_enabled")throw Error("writer_arm_failed");
+     const a=await writer.arm(g.context.background===true?{...g.context}:null);if(a?.state!=="write_enabled")throw Error("writer_arm_failed");
      await guard();if(!await authorize(c.target))throw Error("grant_revoked");
     }
     const result=composed?await buildNpc(c,async()=>{await guard();if(!await authorize(c.target))throw Error("grant_revoked");},deadline):await manualExecute(c);
