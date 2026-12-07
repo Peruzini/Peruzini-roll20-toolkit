@@ -90,7 +90,7 @@ function observeNaming(a){
   return {state:"naming_diagnostic_observed",requestId:a.requestId,rootId:a.rootId,parentFolderId:a.parentFolderId??a.rootId,directFolders:folders,directCharacters,visibleDialogs:dialogs,inlineInputs:inline,menuVisible:all(document,'#journalmenu.d20contextmenu').some(vis)};
  }catch{return blocked("inspection_failed")}
 }
-function createDiagnostic({chromeApi,policy,reader=null,identity=null,modeInspector=null,sleep=ms=>new Promise(r=>setTimeout(r,ms)),nonce=()=>crypto.randomUUID()}){
+function createDiagnostic({chromeApi,policy,reader=null,identity=null,modeInspector=null,frameInspector=null,sleep=ms=>new Promise(r=>setTimeout(r,ms)),nonce=()=>crypto.randomUUID()}){
  return async()=>{
   const pending=await policy.flight?.();
   if(pending){
@@ -111,10 +111,18 @@ function createDiagnostic({chromeApi,policy,reader=null,identity=null,modeInspec
       if(!identity.targetMatches(first.resolved,{campaignId:"21274538",characterId:p.entryId})||i.characterName!==p.name||i.frameId===0||!i.frameName)return blockedMode("sheet_identity_unverified");
       if(!await policy.pendingNamingCurrent(a)||!await tabCurrent())return blockedMode("pending_scope_changed");
       const result=await chromeApi.scripting.executeScript({target:{tabId:a.context.tabId,frameIds:[i.frameId]},func:modeInspector,args:[i,true]});
+      // Passive preflight only: no focusing, binding or input dispatch.
+      let dispatchDiagnostic=null;
+      if(frameInspector&&result.length===1&&result[0].frameId===i.frameId&&result[0].result?.pointer){
+       const focus=await chromeApi.windows.get(a.context.windowId);
+       const permission=await chromeApi.permissions.contains({permissions:["debugger"]});
+       const mapping=await chromeApi.scripting.executeScript({target:{tabId:a.context.tabId,frameIds:[0]},func:frameInspector,args:[i,result[0].result.pointer,true]});
+       dispatchDiagnostic={windowFocused:!!focus.focused,debuggerPermission:!!permission,frameMapping:mapping.length===1&&mapping[0].frameId===0?mapping[0].result:{state:"blocked",reason:"mode_frame_inspection_unavailable"}};
+      }
       const second=await reader.scan(a.context.tabId),j=second.resolved?.identity;
       if(!identity.targetMatches(second.resolved,{campaignId:"21274538",characterId:p.entryId})||j.characterName!==i.characterName||j.frameId!==i.frameId||j.frameName!==i.frameName||j.sheetMode!==i.sheetMode||!await policy.pendingNamingCurrent(a)||!await tabCurrent())return blockedMode("sheet_identity_changed");
       if(result.length!==1||result[0].frameId!==i.frameId||!result[0].result)return blockedMode("frame_inspection_unavailable");
-      return {...stored,modeDiagnostic:result[0].result};
+      return {...stored,modeDiagnostic:{...result[0].result,...(dispatchDiagnostic?{dispatchDiagnostic}:{})}};
      }catch{return blockedMode("mode_inspection_failed")}
     }
     const a=await policy.pendingNamingContext();if(!a)return blocked("pending_scope_unverified");

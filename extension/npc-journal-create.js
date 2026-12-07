@@ -300,7 +300,7 @@ function chooseNpcMode(expected,diagnostic=false,phase=null){
    const enabled=!b.disabled&&b.getAttribute("aria-disabled")!=="true"&&!b.closest("[inert]");
    const rect=b.getBoundingClientRect(),x=(rect.left+rect.right)/2,y=(rect.top+rect.bottom)/2,hit=document.elementFromPoint(x,y);
    const hitOk=!!hit&&(hit===b||b.contains(hit));
-   if(diagnostic)return {state:"npc_mode_diagnostic_observed",identityMatched:true,frameId:expected.frameId,frameNameMatched:!!expected.frameName&&window.name===expected.frameName,sheetMode:expected.sheetMode,route:"mancer_confirm",controls:choices.map(([e])=>({label:label(e),tag:clean(e.tagName,24),id:clean(e.id),classes:clean(typeof e.className==="string"?e.className:"",160)})),hitVerified:hitOk,enabled};
+   if(diagnostic)return {state:"npc_mode_diagnostic_observed",identityMatched:true,frameId:expected.frameId,frameNameMatched:!!expected.frameName&&window.name===expected.frameName,sheetMode:expected.sheetMode,route:"mancer_confirm",initializationState:"uninitialized",pointer:{x,y,width:window.innerWidth,height:window.innerHeight},controls:choices.map(([e])=>({label:label(e),tag:clean(e.tagName,24),id:clean(e.id),classes:clean(typeof e.className==="string"?e.className:"",160)})),hitVerified:hitOk,enabled};
    if(!enabled||!hitOk||!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>=window.innerWidth||y>=window.innerHeight)return stop("mancer_pointer_unverified");
    // No synthetic fallback for this observed launcher. Bind the exact nodes for one CDP dispatch.
    const key="__peruziniMancerMode11G5A11",prior=globalThis[key];
@@ -330,7 +330,7 @@ function chooseNpcMode(expected,diagnostic=false,phase=null){
   const hitFor=e=>{const b=e.getBoundingClientRect(),x=(b.left+b.right)/2,y=(b.top+b.bottom)/2;return document.elementFromPoint(x,y)};
   const describe=e=>({label:label(e),tag:clean(e.tagName,24),id:clean(e.id),classes:clean(typeof e.className==="string"?e.className:"",160),type:clean(e.getAttribute("type"),40),name:clean(e.getAttribute("name"),80),role:clean(e.getAttribute("role"),40),insideSheet:inside(e),initialChoiceGroup:!!group(e),enabled:enabled(e),hitVerified:(()=>{const h=hitFor(e);return h===e||!!h&&e.contains(h)})(),ancestors:(()=>{const a=[];for(let p=e.parentElement;p&&a.length<5&&p!==document.body;p=p.parentElement)a.push({tag:clean(p.tagName,24),id:clean(p.id),classes:clean(typeof p.className==="string"?p.className:"",160)});return a})()});
   const markers=Array.from(r.querySelectorAll('input[name="attr_npc"]'));
-  if(diagnostic)return {state:"npc_mode_diagnostic_observed",identityMatched:true,frameId:expected.frameId,frameNameMatched:!!expected.frameName&&window.name===expected.frameName,sheetMode:expected.sheetMode,controls:controls.slice(0,12).map(describe),npcMarkers:markers.slice(0,8).map(e=>({type:clean(e.type,30),visible:visible(e),checked:!!e.checked,disabled:!!e.disabled,classes:clean(typeof e.className==="string"?e.className:"",160)}))};
+  if(diagnostic)return {state:"npc_mode_diagnostic_observed",identityMatched:true,frameId:expected.frameId,frameNameMatched:!!expected.frameName&&window.name===expected.frameName,sheetMode:expected.sheetMode,initializationState:launcher.length?"uninitialized":expected.sheetMode==="npc"?"npc":expected.sheetMode==="pc"?"pc":"unknown",controls:controls.slice(0,12).map(describe),npcMarkers:markers.slice(0,8).map(e=>({type:clean(e.type,30),visible:visible(e),checked:!!e.checked,disabled:!!e.disabled,classes:clean(typeof e.className==="string"?e.className:"",160)}))};
   if(launcher.length){
    if(launcher.length!==1)return false;const b=launcher[0],sheet=b.closest(".charsheet");
    // Outside the root, require the exact three-choice initial prompt in the same verified iframe.
@@ -344,24 +344,27 @@ function chooseNpcMode(expected,diagnostic=false,phase=null){
  }catch{return fail("mode_inspection_failed")}
 }
 // Translate iframe-local pointer only through the single visible, explicitly bound top-level sheet iframe.
-function modeFramePointer(expected,p){
+function modeFramePointer(expected,p,diagnostic=false){
+ const fail=(reason,geometry=null)=>diagnostic?{state:"blocked",reason,...(geometry?{geometry}:{})}:null;
  try{
   const vis=e=>!!(e?.isConnected&&e.getClientRects().length&&getComputedStyle(e).visibility==="visible"&&getComputedStyle(e).display!=="none");
   const ds=Array.from(document.querySelectorAll(".ui-dialog")).filter(vis);
-  if(ds.length!==1)return null;const d=ds[0];
+  if(ds.length!==1)return fail("mode_dialog_count");const d=ds[0];
   const ids=[d,...Array.from(d.querySelectorAll("[data-characterid],[data-character-id]"))].flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);
-  if(!ids.length||ids.some(x=>x!==expected.characterId))return null;
+  if(!ids.length||ids.some(x=>x!==expected.characterId))return fail("mode_dialog_identity");
   const frames=Array.from(d.querySelectorAll("iframe")).filter(vis);
-  if(frames.length!==1)return null;const f=frames[0];
-  if(!expected.frameName||f.getAttribute("name")!==expected.frameName||f.closest(".ui-dialog")!==d)return null;
+  if(frames.length!==1)return fail("mode_frame_count");const f=frames[0];
+  if(!expected.frameName||f.getAttribute("name")!==expected.frameName||f.closest(".ui-dialog")!==d)return fail("mode_frame_binding");
   const b=f.getBoundingClientRect();
-  if(![p.x,p.y,p.width,p.height,b.left,b.top,b.width,b.height].every(Number.isFinite)||p.x<0||p.y<0||p.x>=p.width||p.y>=p.height)return null;
+  if(![p.x,p.y,p.width,p.height,b.left,b.top,b.width,b.height].every(Number.isFinite)||p.x<0||p.y<0||p.x>=p.width||p.y>=p.height)return fail("mode_pointer_bounds");
   // Refuse transformed/scaled frames or viewport mismatch instead of guessing coordinates.
-  if(Math.abs(b.width-f.offsetWidth)>1||Math.abs(b.height-f.offsetHeight)>1||Math.abs(f.clientWidth-p.width)>2||Math.abs(f.clientHeight-p.height)>2)return null;
+  const geometry={frameWidth:b.width,frameHeight:b.height,offsetWidth:f.offsetWidth,offsetHeight:f.offsetHeight,clientWidth:f.clientWidth,clientHeight:f.clientHeight,viewportWidth:p.width,viewportHeight:p.height};
+  if(Math.abs(b.width-f.offsetWidth)>1||Math.abs(b.height-f.offsetHeight)>1)return fail("mode_frame_scaled",geometry);
+  if(Math.abs(f.clientWidth-p.width)>2||Math.abs(f.clientHeight-p.height)>2)return fail("mode_viewport_mismatch",geometry);
   const x=b.left+f.clientLeft+p.x,y=b.top+f.clientTop+p.y;
-  if(document.elementFromPoint(x,y)!==f)return null;
-  return {x,y};
- }catch{return null}
+  if(document.elementFromPoint(x,y)!==f)return fail("mode_top_hit_mismatch",geometry);
+  return diagnostic?{state:"ready",x,y,geometry}:{x,y};
+ }catch{return fail("mode_frame_inspection_failed")}
 }
 function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  const result=(c,data)=>({version:c.version,requestId:c.requestId,target:c.target,status:"ok",data,error:null});
@@ -469,7 +472,7 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
     await waitDialog("after_name");lastStage="identity";await assertNew(newId);let observed=await adapter.identity(session.context,newId,q.name);
     if(!observed){await step("sheet",newId);for(let n=0;n<12&&!observed;n++){await guard();observed=await adapter.identity(session.context,newId,q.name);if(!observed)await sleep(200);}}
     if(!observed)throw Error("new_identity_unverified");
-    if(observed.sheetMode==="pc"){lastStage="mode";await assertNew(newId);const current=await adapter.identity(session.context,newId,q.name);if(!current||current.sheetMode!=="pc"||current.characterId!==newId||current.frameId!==observed.frameId||current.frameName!==observed.frameName)throw Error("new_identity_changed");if(!await adapter.mode(session.context,current,async()=>{const e=await assertNew(newId);return e.name===q.name},c.expiresAt))throw Error("npc_mode_control_unverified");for(let n=0;n<12;n++){await guard();observed=await adapter.identity(session.context,newId,q.name);if(observed?.sheetMode==="npc")break;await sleep(200);}}
+    if(observed.sheetMode==="pc"){lastStage="mode";await assertNew(newId);const current=await adapter.identity(session.context,newId,q.name);if(!current||current.sheetMode!=="pc"||current.characterId!==newId||current.frameId!==observed.frameId||current.frameName!==observed.frameName)throw Error("new_identity_changed");const conversion=await adapter.mode(session.context,current,async()=>{const e=await assertNew(newId);return e.name===q.name},c.expiresAt);if(conversion!==true)throw Error(conversion?.reason??"npc_mode_control_unverified");for(let n=0;n<12;n++){await guard();observed=await adapter.identity(session.context,newId,q.name);if(observed?.sheetMode==="npc")break;await sleep(200);}}
     if(observed?.sheetMode!=="npc")throw Error("npc_mode_unconfirmed");
     await waitDialog("before_close");await step("close",newId);for(let n=0;n<12;n++){await guard();if(await adapter.dialog(session.context,newId)==="none")break;await sleep(200);}
     if(await adapter.dialog(session.context,newId)!=="none")throw Error("close_unconfirmed");
@@ -623,25 +626,52 @@ function nativeAdapter({chromeApi,reader,identity,observeNaming=null,journalCont
   dialog:(ctx,id)=>inject(ctx,id=>{const ds=Array.from(document.querySelectorAll(".ui-dialog")).filter(d=>d.getClientRects().length&&getComputedStyle(d).visibility==="visible"&&getComputedStyle(d).display!=="none");if(!ds.length)return "none";if(ds.length!==1)return "foreign";const d=ds[0],ids=[d,...Array.from(d.querySelectorAll("[data-characterid],[data-character-id]")).filter(e=>e.closest(".ui-dialog")===d)].flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);return ids.length&&ids.every(x=>x===id)?"owned":"foreign"},[id]),
   identity:async(ctx,id,name)=>{const s=await reader.scan(ctx.tabId),i=s.resolved?.identity;return identity.targetMatches(s.resolved,{campaignId:"21274538",characterId:id})&&i.characterName===name?i:null},
   mode:async(ctx,i,guard=async()=>false,deadline=0)=>{
-   const target={tabId:ctx.tabId};let attached=false;
-   const current=async()=>{const t=await chromeApi.tabs.get(ctx.tabId);return Date.now()<deadline&&t.active&&t.windowId===ctx.windowId&&t.url===ctx.url&&await chromeApi.permissions.contains({permissions:["debugger"]})&&(await chromeApi.windows.get(ctx.windowId)).focused};
+   const target={tabId:ctx.tabId};let attached=false,stage="mode_scope_preflight";
+   const blocked=reason=>({state:"blocked",reason});
+   const sameTab=async()=>{const t=await chromeApi.tabs.get(ctx.tabId);return Date.now()<deadline&&t.active&&t.windowId===ctx.windowId&&t.url===ctx.url};
+   const current=async()=>{if(!await sameTab())return "mode_tab_changed";if(!await chromeApi.permissions.contains({permissions:["debugger"]}))return "mode_debugger_permission";if(!(await chromeApi.windows.get(ctx.windowId)).focused)return "mode_window_not_focused";return null};
    const sameIdentity=async()=>{const s=await reader.scan(ctx.tabId),v=s.resolved?.identity;return identity.targetMatches(s.resolved,{campaignId:"21274538",characterId:i.characterId})&&v.characterName===i.characterName&&v.frameId===i.frameId&&v.frameName===i.frameName&&v.sheetMode==="pc"};
    try{
-    if(!await guard()||!await sameIdentity())return false;
+    if(!await guard())return blocked("mode_scope_preflight");
+    if(!await sameIdentity())return blocked("mode_identity_preflight");
+    if(!await sameTab())return blocked("mode_tab_changed");
+    if(!await chromeApi.permissions.contains({permissions:["debugger"]}))return blocked("mode_debugger_permission");
+    // Focus only the same active authorized window, as in the homologated name path.
+    stage="mode_focus_failed";
+    if(!(await chromeApi.windows.get(ctx.windowId)).focused){
+     if(!await sameTab()||!await guard())return blocked("mode_scope_before_focus");
+     await chromeApi.windows.update(ctx.windowId,{focused:true});
+    }
+    let reason=await current();if(reason)return blocked(reason);
+    stage="mode_pointer_failed";
     const p=await inject(ctx,chooseNpcMode,[i,false,"pointer"],i.frameId);
-    if(p?.state==="mancer_absent")return !!await guard()&&!!await sameIdentity()&&await inject(ctx,chooseNpcMode,[i],i.frameId)===true;
-    if(p?.state!=="mancer_pointer"||i.frameId===0||!await current())return false;
-    const point=await inject(ctx,modeFramePointer,[i,p]);if(!point)return false;
-    await chromeApi.debugger.attach(target,"1.3");attached=true;
-    if(!await guard()||!await sameIdentity()||!await current())return false;
+    if(p?.state==="mancer_absent"){
+     // An initialized PC can use the previously verified regular mode control.
+     if(!await guard()||!await sameIdentity()||await current())return blocked("mode_pc_scope_changed");
+     return await inject(ctx,chooseNpcMode,[i],i.frameId)===true?true:blocked("mode_pc_control_unverified");
+    }
+    if(p?.state!=="mancer_pointer")return blocked(p?.reason??"mode_pointer_unavailable");
+    if(i.frameId===0)return blocked("mode_frame_not_child");
+    stage="mode_frame_mapping_failed";
+    const point=await inject(ctx,modeFramePointer,[i,p,true]);if(point?.state!=="ready")return blocked(point?.reason??"mode_frame_mapping_failed");
+    stage="mode_attach_failed";await chromeApi.debugger.attach(target,"1.3");attached=true;
+    stage="mode_scope_after_attach";if(!await guard())return blocked(stage);
+    if(!await sameIdentity())return blocked("mode_identity_after_attach");
+    reason=await current();if(reason)return blocked(reason);
+    stage="mode_pointer_commit_failed";
     const again=await inject(ctx,chooseNpcMode,[i,false,"commit"],i.frameId);
-    if(again?.state!=="mancer_pointer"||["x","y","width","height"].some(k=>again[k]!==p[k]))return false;
-    const verified=await inject(ctx,modeFramePointer,[i,again]);
-    if(!verified||verified.x!==point.x||verified.y!==point.y||!await current())return false;
+    if(again?.state!=="mancer_pointer")return blocked(again?.reason??stage);
+    if(["x","y","width","height"].some(k=>again[k]!==p[k]))return blocked("mode_pointer_changed");
+    stage="mode_frame_commit_failed";const verified=await inject(ctx,modeFramePointer,[i,again,true]);
+    if(verified?.state!=="ready")return blocked(verified?.reason??stage);
+    if(verified.x!==point.x||verified.y!==point.y)return blocked("mode_top_pointer_changed");
+    reason=await current();if(reason)return blocked(reason);
+    stage="mode_press_uncertain";
     await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mousePressed",x:point.x,y:point.y,button:"left",buttons:1,clickCount:1});
+    stage="mode_release_uncertain";
     await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mouseReleased",x:point.x,y:point.y,button:"left",buttons:0,clickCount:1});
     return true;
-   }catch{return false}finally{if(attached)try{await chromeApi.debugger.detach(target)}catch{}}
+   }catch{return blocked(stage)}finally{if(attached)try{await chromeApi.debugger.detach(target)}catch{}}
   },
   release:(ctx,nonce)=>inject(ctx,nonce=>{const m=globalThis.__peruziniNpcCreate11D;const j=globalThis.__peruziniJournalNavigator10B;if(m&&m.nonce!==nonce||j&&j.nonce!==nonce)return false;if(m){if(m.contextListener)document.removeEventListener("contextmenu",m.contextListener,true);delete globalThis.__peruziniNpcCreate11D;}if(j)delete globalThis.__peruziniJournalNavigator10B;return true},[nonce])
  };
