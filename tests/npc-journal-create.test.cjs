@@ -269,8 +269,42 @@ test("11G5A9 exact three-choice launcher outside charsheet is diagnosed passivel
   const g={tagName:"DIV",textContent:why==="noPrompt"?"Other dialog":"How do you want to create this character? Use the Charactermancer Create an NPC Edit sheet directly",contains:e=>options.includes(e)};
   for(const e of options)e.parentElement=g;
   global.window={name:"frame"};
-  global.document={body:{},documentElement:{},querySelectorAll:q=>q===".charsheet"?[root]:options,elementFromPoint:()=>why==="obstruction"?a:b};
+  global.document={body:{},documentElement:{},querySelectorAll:q=>q===".charsheet"?[root]:q===".mancer_confirm"?[]:options,elementFromPoint:()=>why==="obstruction"?a:b};
   global.getComputedStyle=()=>({visibility:"visible",display:"block"});
   try{const d=chooseNpcMode({characterId:"new",characterName:"Final",frameId:4,frameName:"frame",sheetMode:"pc"},true);assert.equal(d.state,"npc_mode_diagnostic_observed");assert.equal(clicks,0);assert.equal(d.controls.find(x=>x.label==="create an npc").insideSheet,false);assert.equal(chooseNpcMode({characterId:"new",characterName:"Final"}),why==="ok");assert.equal(clicks,why==="ok"?1:0)}finally{global.document=old.document;global.getComputedStyle=old.style;global.window=old.window}
+ }
+});
+
+test("11G5A11 observed non-semantic mancer_confirm uses rendered label, exact group and bound pointer",()=>{
+ const {chooseNpcMode}=require("../extension/npc-journal-create.js"),old={document:global.document,style:global.getComputedStyle,window:global.window,key:global.__peruziniMancerMode11G5A11};
+ for(const why of ["ok","duplicate","foreignForm","obstructed","changed"]){
+  const vis={isConnected:true,getClientRects:()=>[{}]},root={...vis,closest:()=>null,getAttribute:k=>k==="data-characterid"?"new":null,querySelectorAll:q=>q==='[name="attr_character_name"]'?[{value:"Final"}]:[]};
+  const form={contains:e=>e===root&&why!=="foreignForm"};
+  const make=(label,inner=label)=>({...vis,tagName:"DIV",textContent:label,innerText:inner,getAttribute:()=>null,closest:()=>null,contains:()=>false,getBoundingClientRect:()=>({left:100,right:180,top:50,bottom:90}),click(){throw Error("synthetic forbidden")}});
+  let b=make("Create anNPC","Create an\nNPC");const a=make("Use the Charactermancer"),c=make("Edit sheet directly"),dup=make("Create an NPC");
+  const p={...vis,innerText:"How do you want to create this character? Use the Charactermancer Create an NPC Edit sheet directly",closest:q=>q===".sheetform"?form:null,querySelectorAll:()=>why==="duplicate"?[b,a,c,dup]:[b,a,c]};
+  global.window={name:"frame",innerWidth:800,innerHeight:600};
+  global.document={querySelectorAll:q=>q===".charsheet"?[root]:q===".mancer_confirm"?[p]:[],elementFromPoint:()=>why==="obstructed"?a:b};global.getComputedStyle=()=>({visibility:"visible",display:"block"});
+  const i={characterId:"new",characterName:"Final",frameName:"frame",frameId:4,sheetMode:"pc"};
+  try{delete global.__peruziniMancerMode11G5A11;const diag=chooseNpcMode(i,true);assert.equal(diag.state,["duplicate","foreignForm"].includes(why)?"npc_mode_diagnostic_blocked":"npc_mode_diagnostic_observed");const ptr=chooseNpcMode(i,false,"pointer");assert.equal(ptr.state,["ok","changed"].includes(why)?"mancer_pointer":"blocked");if(why==="changed")b=make("Create an NPC");if(why==="ok"||why==="changed")assert.equal(chooseNpcMode(i,false,"commit").state,why==="ok"?"mancer_pointer":"blocked");assert.equal(chooseNpcMode(i),false)}finally{global.document=old.document;global.getComputedStyle=old.style;global.window=old.window;if(old.key===undefined)delete global.__peruziniMancerMode11G5A11;else global.__peruziniMancerMode11G5A11=old.key}
+ }
+});
+test("11G5A11 native frame mapping refuses wrong frame, foreign ID, overlap or scaling",()=>{
+ const {modeFramePointer}=require("../extension/npc-journal-create.js"),old={document:global.document,style:global.getComputedStyle};
+ for(const why of ["ok","wrongFrame","foreign","blocked","scaled"]){
+ const vis={isConnected:true,getClientRects:()=>[{}]},d={...vis,getAttribute:k=>k==="data-characterid"?(why==="foreign"?"other":"new"):null,querySelectorAll:q=>q==="iframe"?[f]:[]};
+ const f={...vis,getAttribute:k=>k==="name"?(why==="wrongFrame"?"wrong":"frame"):null,closest:()=>d,getBoundingClientRect:()=>({left:30,top:40,width:why==="scaled"?900:800,height:600}),offsetWidth:800,offsetHeight:600,clientWidth:800,clientHeight:600,clientLeft:0,clientTop:0};
+ global.document={querySelectorAll:()=>[d],elementFromPoint:()=>why==="blocked"?d:f};global.getComputedStyle=()=>({visibility:"visible",display:"block"});
+ try{assert.deepEqual(modeFramePointer({characterId:"new",frameName:"frame"},{x:140,y:70,width:800,height:600}),why==="ok"?{x:170,y:110}:null)}finally{global.document=old.document;global.getComputedStyle=old.style}
+ }
+});
+test("11G5A11 mode adapter sends one native press/release and refuses changed pointer or scope",async()=>{
+ const {nativeAdapter,chooseNpcMode,modeFramePointer}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},i={characterId:"new",characterName:"Final",frameName:"frame",frameId:4,sheetMode:"pc"};
+ for(const why of ["ok","pointer","scope"]){
+ let guards=0,events=[],attach=0;
+ const reader={scan:async()=>({resolved:{identity:i}})},identity={targetMatches:()=>true};
+ const api={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async o=>[{frameId:o.target.frameIds[0],result:o.func===chooseNpcMode?{state:"mancer_pointer",x:why==="pointer"&&o.args[2]==="commit"?141:140,y:70,width:800,height:600}:o.func===modeFramePointer?{x:170,y:110}:null}]},debugger:{attach:async()=>attach++,detach:async()=>{},sendCommand:async(_t,m,p)=>{assert.equal(m,"Input.dispatchMouseEvent");assert.equal(p.x,170);assert.equal(p.y,110);events.push(p.type)}}};
+ const r=await nativeAdapter({chromeApi:api,reader,identity}).mode(ctx,i,async()=>++guards<2||why!=="scope",Date.now()+30000);
+ assert.equal(r,why==="ok");assert.equal(attach,1);assert.deepEqual(events,why==="ok"?["mousePressed","mouseReleased"]:[]);
  }
 });

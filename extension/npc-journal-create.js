@@ -266,7 +266,7 @@ async function controlCreation(a,stage){
   return fail("stage");
  }catch{return fail("native_control_unverified")}
 }
-function chooseNpcMode(expected,diagnostic=false){
+function chooseNpcMode(expected,diagnostic=false,phase=null){
  const fail=reason=>diagnostic?{state:"npc_mode_diagnostic_blocked",reason}:false;
  try{
   const visible=e=>!!(e?.isConnected&&e.getClientRects().length&&getComputedStyle(e).visibility==="visible"&&getComputedStyle(e).display!=="none");
@@ -277,8 +277,44 @@ function chooseNpcMode(expected,diagnostic=false){
   const names=[...new Set(Array.from(r.querySelectorAll('[name="attr_character_name"]')).map(e=>String(e.value??"").trim()).filter(Boolean))];
   if(names.length!==1||names[0]!==expected.characterName)return fail("sheet_name_changed");
   const clean=(v,n=120)=>String(v??"").trim().replace(/\s+/g," ").slice(0,n);
-  const label=e=>clean(e.tagName==="INPUT"?e.getAttribute("value"):e.textContent||e.getAttribute("aria-label")).toLowerCase();
+  const label=e=>clean(e.tagName==="INPUT"?e.getAttribute("value"):e.innerText||e.textContent||e.getAttribute("aria-label")).toLowerCase();
   const labels=new Set(["create an npc","use the charactermancer","edit sheet directly"]);
+  // Observed live accessibility ancestry: text -> group -> group -> .mancer_confirm -> .sheetform.
+  // Labels may be non-semantic elements and span lines; use rendered text rather than textContent alone.
+  const prompts=Array.from(document.querySelectorAll(".mancer_confirm")).filter(visible);
+  if(prompts.length){
+   const stop=reason=>diagnostic?{state:"npc_mode_diagnostic_blocked",reason}:phase?{state:"blocked",reason}:false;
+   if(prompts.length!==1)return stop("mancer_prompt_ambiguous");
+   const p=prompts[0],form=p.closest(".sheetform");
+   if(!form||!form.contains(r)||p.closest(".charsheet")&&p.closest(".charsheet")!==r)return stop("mancer_form_unverified");
+   if(!clean(p.innerText||p.textContent,1000).toLowerCase().includes("how do you want to create this character?"))return stop("mancer_question_unverified");
+   const nodes=Array.from(p.querySelectorAll("*")).filter(visible);
+   const choices=[...labels].map(l=>{
+    const matches=nodes.filter(e=>label(e)===l);
+    // Retain the outermost exact-label element; nested copies are the same choice.
+    return matches.filter(e=>!matches.some(a=>a!==e&&a.contains(e)));
+   });
+   if(choices.some(a=>a.length!==1))return stop("mancer_choices_unverified");
+   const b=choices[0][0],peers=choices.slice(1).map(a=>a[0]);
+   if(peers.some(e=>e===b||e.contains(b)||b.contains(e)))return stop("mancer_choices_overlap");
+   const enabled=!b.disabled&&b.getAttribute("aria-disabled")!=="true"&&!b.closest("[inert]");
+   const rect=b.getBoundingClientRect(),x=(rect.left+rect.right)/2,y=(rect.top+rect.bottom)/2,hit=document.elementFromPoint(x,y);
+   const hitOk=!!hit&&(hit===b||b.contains(hit));
+   if(diagnostic)return {state:"npc_mode_diagnostic_observed",identityMatched:true,frameId:expected.frameId,frameNameMatched:!!expected.frameName&&window.name===expected.frameName,sheetMode:expected.sheetMode,route:"mancer_confirm",controls:choices.map(([e])=>({label:label(e),tag:clean(e.tagName,24),id:clean(e.id),classes:clean(typeof e.className==="string"?e.className:"",160)})),hitVerified:hitOk,enabled};
+   if(!enabled||!hitOk||!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>=window.innerWidth||y>=window.innerHeight)return stop("mancer_pointer_unverified");
+   // No synthetic fallback for this observed launcher. Bind the exact nodes for one CDP dispatch.
+   const key="__peruziniMancerMode11G5A11",prior=globalThis[key];
+   if(phase==="pointer"){
+    globalThis[key]={p,b,form,r,x,y,hit,characterId:expected.characterId};
+    return {state:"mancer_pointer",x,y,width:window.innerWidth,height:window.innerHeight};
+   }
+   if(phase==="commit"){
+    if(!prior||prior.p!==p||prior.b!==b||prior.form!==form||prior.r!==r||prior.hit!==hit||prior.x!==x||prior.y!==y||prior.characterId!==expected.characterId)return stop("mancer_pointer_changed");
+    delete globalThis[key];return {state:"mancer_pointer",x,y,width:window.innerWidth,height:window.innerHeight};
+   }
+   return false;
+  }
+  if(phase)return {state:"mancer_absent"};
   const selector='button,input[type="button"],input[type="submit"],[role="button"]';
   const controls=[...new Set([...Array.from(r.querySelectorAll("button")),...Array.from(r.querySelectorAll(selector)),...Array.from(document.querySelectorAll(selector))])].filter(e=>visible(e)&&labels.has(label(e)));
   const launcher=controls.filter(e=>label(e)==="create an npc");
@@ -306,6 +342,26 @@ function chooseNpcMode(expected,diagnostic=false){
   const toggles=markers.filter(e=>visible(e)&&!e.disabled&&!e.readOnly&&!e.closest("[inert]")&&(e.type==="checkbox"&&!e.checked&&e.value==="1"||e.type==="radio"&&e.value==="1"&&!e.checked));
   if(toggles.length!==1)return false;const t=toggles[0];t.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});if(hitFor(t)!==t)return false;t.click();return true;
  }catch{return fail("mode_inspection_failed")}
+}
+// Translate iframe-local pointer only through the single visible, explicitly bound top-level sheet iframe.
+function modeFramePointer(expected,p){
+ try{
+  const vis=e=>!!(e?.isConnected&&e.getClientRects().length&&getComputedStyle(e).visibility==="visible"&&getComputedStyle(e).display!=="none");
+  const ds=Array.from(document.querySelectorAll(".ui-dialog")).filter(vis);
+  if(ds.length!==1)return null;const d=ds[0];
+  const ids=[d,...Array.from(d.querySelectorAll("[data-characterid],[data-character-id]"))].flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);
+  if(!ids.length||ids.some(x=>x!==expected.characterId))return null;
+  const frames=Array.from(d.querySelectorAll("iframe")).filter(vis);
+  if(frames.length!==1)return null;const f=frames[0];
+  if(!expected.frameName||f.getAttribute("name")!==expected.frameName||f.closest(".ui-dialog")!==d)return null;
+  const b=f.getBoundingClientRect();
+  if(![p.x,p.y,p.width,p.height,b.left,b.top,b.width,b.height].every(Number.isFinite)||p.x<0||p.y<0||p.x>=p.width||p.y>=p.height)return null;
+  // Refuse transformed/scaled frames or viewport mismatch instead of guessing coordinates.
+  if(Math.abs(b.width-f.offsetWidth)>1||Math.abs(b.height-f.offsetHeight)>1||Math.abs(f.clientWidth-p.width)>2||Math.abs(f.clientHeight-p.height)>2)return null;
+  const x=b.left+f.clientLeft+p.x,y=b.top+f.clientTop+p.y;
+  if(document.elementFromPoint(x,y)!==f)return null;
+  return {x,y};
+ }catch{return null}
 }
 function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  const result=(c,data)=>({version:c.version,requestId:c.requestId,target:c.target,status:"ok",data,error:null});
@@ -413,7 +469,7 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
     await waitDialog("after_name");lastStage="identity";await assertNew(newId);let observed=await adapter.identity(session.context,newId,q.name);
     if(!observed){await step("sheet",newId);for(let n=0;n<12&&!observed;n++){await guard();observed=await adapter.identity(session.context,newId,q.name);if(!observed)await sleep(200);}}
     if(!observed)throw Error("new_identity_unverified");
-    if(observed.sheetMode==="pc"){lastStage="mode";await assertNew(newId);const current=await adapter.identity(session.context,newId,q.name);if(!current||current.sheetMode!=="pc"||current.characterId!==newId||current.frameId!==observed.frameId||current.frameName!==observed.frameName)throw Error("new_identity_changed");if(!await adapter.mode(session.context,current))throw Error("npc_mode_control_unverified");for(let n=0;n<12;n++){await guard();observed=await adapter.identity(session.context,newId,q.name);if(observed?.sheetMode==="npc")break;await sleep(200);}}
+    if(observed.sheetMode==="pc"){lastStage="mode";await assertNew(newId);const current=await adapter.identity(session.context,newId,q.name);if(!current||current.sheetMode!=="pc"||current.characterId!==newId||current.frameId!==observed.frameId||current.frameName!==observed.frameName)throw Error("new_identity_changed");if(!await adapter.mode(session.context,current,async()=>{const e=await assertNew(newId);return e.name===q.name},c.expiresAt))throw Error("npc_mode_control_unverified");for(let n=0;n<12;n++){await guard();observed=await adapter.identity(session.context,newId,q.name);if(observed?.sheetMode==="npc")break;await sleep(200);}}
     if(observed?.sheetMode!=="npc")throw Error("npc_mode_unconfirmed");
     await waitDialog("before_close");await step("close",newId);for(let n=0;n<12;n++){await guard();if(await adapter.dialog(session.context,newId)==="none")break;await sleep(200);}
     if(await adapter.dialog(session.context,newId)!=="none")throw Error("close_unconfirmed");
@@ -566,9 +622,29 @@ function nativeAdapter({chromeApi,reader,identity,observeNaming=null,journalCont
   },
   dialog:(ctx,id)=>inject(ctx,id=>{const ds=Array.from(document.querySelectorAll(".ui-dialog")).filter(d=>d.getClientRects().length&&getComputedStyle(d).visibility==="visible"&&getComputedStyle(d).display!=="none");if(!ds.length)return "none";if(ds.length!==1)return "foreign";const d=ds[0],ids=[d,...Array.from(d.querySelectorAll("[data-characterid],[data-character-id]")).filter(e=>e.closest(".ui-dialog")===d)].flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);return ids.length&&ids.every(x=>x===id)?"owned":"foreign"},[id]),
   identity:async(ctx,id,name)=>{const s=await reader.scan(ctx.tabId),i=s.resolved?.identity;return identity.targetMatches(s.resolved,{campaignId:"21274538",characterId:id})&&i.characterName===name?i:null},
-  mode:(ctx,i)=>inject(ctx,chooseNpcMode,[i],i.frameId),
+  mode:async(ctx,i,guard=async()=>false,deadline=0)=>{
+   const target={tabId:ctx.tabId};let attached=false;
+   const current=async()=>{const t=await chromeApi.tabs.get(ctx.tabId);return Date.now()<deadline&&t.active&&t.windowId===ctx.windowId&&t.url===ctx.url&&await chromeApi.permissions.contains({permissions:["debugger"]})&&(await chromeApi.windows.get(ctx.windowId)).focused};
+   const sameIdentity=async()=>{const s=await reader.scan(ctx.tabId),v=s.resolved?.identity;return identity.targetMatches(s.resolved,{campaignId:"21274538",characterId:i.characterId})&&v.characterName===i.characterName&&v.frameId===i.frameId&&v.frameName===i.frameName&&v.sheetMode==="pc"};
+   try{
+    if(!await guard()||!await sameIdentity())return false;
+    const p=await inject(ctx,chooseNpcMode,[i,false,"pointer"],i.frameId);
+    if(p?.state==="mancer_absent")return !!await guard()&&!!await sameIdentity()&&await inject(ctx,chooseNpcMode,[i],i.frameId)===true;
+    if(p?.state!=="mancer_pointer"||i.frameId===0||!await current())return false;
+    const point=await inject(ctx,modeFramePointer,[i,p]);if(!point)return false;
+    await chromeApi.debugger.attach(target,"1.3");attached=true;
+    if(!await guard()||!await sameIdentity()||!await current())return false;
+    const again=await inject(ctx,chooseNpcMode,[i,false,"commit"],i.frameId);
+    if(again?.state!=="mancer_pointer"||["x","y","width","height"].some(k=>again[k]!==p[k]))return false;
+    const verified=await inject(ctx,modeFramePointer,[i,again]);
+    if(!verified||verified.x!==point.x||verified.y!==point.y||!await current())return false;
+    await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mousePressed",x:point.x,y:point.y,button:"left",buttons:1,clickCount:1});
+    await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mouseReleased",x:point.x,y:point.y,button:"left",buttons:0,clickCount:1});
+    return true;
+   }catch{return false}finally{if(attached)try{await chromeApi.debugger.detach(target)}catch{}}
+  },
   release:(ctx,nonce)=>inject(ctx,nonce=>{const m=globalThis.__peruziniNpcCreate11D;const j=globalThis.__peruziniJournalNavigator10B;if(m&&m.nonce!==nonce||j&&j.nonce!==nonce)return false;if(m){if(m.contextListener)document.removeEventListener("contextmenu",m.contextListener,true);delete globalThis.__peruziniNpcCreate11D;}if(j)delete globalThis.__peruziniJournalNavigator10B;return true},[nonce])
  };
 }
-const api={validSpec,createCreator,nativeAdapter,controlCreation,chooseNpcMode};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcJournalCreate=api;
+const api={validSpec,createCreator,nativeAdapter,controlCreation,chooseNpcMode,modeFramePointer};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcJournalCreate=api;
 })(globalThis);
