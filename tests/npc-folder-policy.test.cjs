@@ -89,3 +89,14 @@ test("11G4K recovery reports verified idle only after lock disappears",async()=>
  assert.equal((await ctl.recover()).reason,"recovery_clear_unconfirmed");assert.equal((await ctl.status()).state,"journal_recovery_required");
  f.chromeApi.storage.local.remove=remove;assert.deepEqual(await ctl.recover(),{state:"journal_idle",recoveryVerified:true});assert.equal((await ctl.status()).state,"journal_idle");
 });
+
+test("11G4P evidence survives worker restart only for matching uncertain creation and live grant",async()=>{
+ const f=fixture(),p=f.make();await p.approve();const s=await p.prepareCreation({parentFolderId:"mission-a"},2000);
+ await p.beginCreation(s,"op",{campaignId,characterId:"npc-journal-create"});
+ assert.equal(await p.recordCreationEvidence(s,"op","failure",{state:"no"}),false);
+ await p.markCreationInput(s,"op");assert.equal(await p.recordCreationEvidence(s,"other","failure",{state:"no"}),false);
+ assert.equal(await p.recordCreationEvidence(s,"op","after_choose",{state:"captured"}),true);
+ assert.equal(await p.recordCreationEvidence(s,"op","failure",{state:"captured",reason:"folder_dialog_unverified"}),true);
+ const r=await f.make().readCreationEvidence();assert.equal(r.requestId,"op");assert.deepEqual(Object.keys(r.evidence),["after_choose","failure"]);
+ await p.revoke();assert.equal(await p.readCreationEvidence(),null);assert.ok(await p.flight());
+});

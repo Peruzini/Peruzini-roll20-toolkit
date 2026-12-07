@@ -6,9 +6,9 @@ function fixture(opts={}){
  const p={folders:[{folderId:"root",folderName:"Peruzini NPC",parentFolderId:null},{folderId:"mission",folderName:"Missão",parentFolderId:"root"}],members:[{characterId:"old",characterName:"Antigo",folderId:"mission"}]},calls=[];
  if(opts.duplicate)p.members[0].characterName="CAPITÃO";
  const context={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"};
- let flight=false,revoked=false,mode=opts.alreadyNpc?"npc":"pc",dialog="none",newId="new",name="Placeholder";
+ const evidence=[];let flight=false,revoked=false,mode=opts.alreadyNpc?"npc":"pc",dialog="none",newId="new",name="Placeholder";
  const snap=()=>JSON.parse(JSON.stringify(p));
- const policy={prepareCreation:async()=>opts.noGrant?null:{preview:snap(),rootId:"root",context},beginCreation:async()=>{if(flight)return false;flight=true;return true},creationSnapshot:async()=>revoked?null:snap(),clearFlight:async()=>{flight=false}};
+ const policy={prepareCreation:async()=>opts.noGrant?null:{preview:snap(),rootId:"root",context},beginCreation:async()=>{if(flight)return false;flight=true;return true},creationSnapshot:async()=>revoked?null:snap(),clearFlight:async()=>{flight=false},...(opts.evidence?{recordCreationEvidence:async(_s,id,stage,r)=>{assert.equal(id,"operation");evidence.push({stage,r});return true}}:{})};
  const add=(kind,n)=>{if(kind==="folder")p.folders.push({folderId:newId,folderName:n,parentFolderId:"mission"});else{p.members.push({characterId:newId,characterName:n,folderId:"mission"});dialog="owned"}};
  const adapter={control:async(ctx,a,s)=>{
   calls.push(s);assert.equal(a.parentFolderId,"mission");assert.equal(ctx,context);
@@ -20,12 +20,12 @@ function fixture(opts={}){
    if(opts.revoke)revoked=true;
    return {state:"create_dispatched"};
   }
-  if(s==="name"){if(a.newId===null){assert.equal(a.kind,"folder");add("folder",a.name);}else{assert.equal(a.newId,newId);const e=a.kind==="folder"?p.folders.find(x=>x.folderId===newId):p.members.find(x=>x.characterId===newId);e[a.kind==="folder"?"folderName":"characterName"]=a.name;}name=a.name;return {state:"name_dispatched"};}
+  if(s==="name"){if(opts.nameBlocked)return {state:"blocked",reason:"folder_dialog_unverified"};if(a.newId===null){assert.equal(a.kind,"folder");add("folder",a.name);}else{assert.equal(a.newId,newId);const e=a.kind==="folder"?p.folders.find(x=>x.folderId===newId):p.members.find(x=>x.characterId===newId);e[a.kind==="folder"?"folderName":"characterName"]=a.name;}name=a.name;return {state:"name_dispatched"};}
   if(s==="close"){assert.equal(a.newId,newId);dialog="none";return {state:"close_dispatched"};}
   if(s==="sheet")return {state:"sheet_dispatched"};
   throw Error("unexpected_step");
- },dialog:async()=>dialog,identity:async(_c,id,n)=>{assert.equal(id,newId);return name===n?{characterId:id,characterName:n,sheetMode:mode,frameId:4,frameName:"new-frame"}:null},mode:async(_c,i)=>{calls.push("mode");assert.equal(i.characterId,newId);if(opts.modeBlocked)return false;mode="npc";return true},release:async()=>true};
- return {run:createCreator({policy,adapter,clock:()=>1000,sleep:async()=>{}}),calls,flight:()=>flight,p};
+ },dialog:async()=>dialog,identity:async(_c,id,n)=>{assert.equal(id,newId);return name===n?{characterId:id,characterName:n,sheetMode:mode,frameId:4,frameName:"new-frame"}:null},mode:async(_c,i)=>{calls.push("mode");assert.equal(i.characterId,newId);if(opts.modeBlocked)return false;mode="npc";return true},release:async()=>true,...(opts.evidence?{evidence:async()=>({state:"naming_diagnostic_observed",visibleDialogs:[]})}:{})};
+ return {run:createCreator({policy,adapter,clock:()=>1000,sleep:async()=>{}}),calls,flight:()=>flight,p,evidence};
 }
 test("11D validates kind, exact parent and bounded name",()=>{assert.ok(validSpec(spec));for(const q of [{...spec,kind:"pc"},{...spec,name:" x "},{...spec,parentFolderId:"../other"},{...spec,extra:true}])assert.equal(validSpec(q),false);});
 test("11D creation uses fresh ID only and verifies NPC mode before successful close",async()=>{const f=fixture(),r=await f.run(cmd);assert.equal(r.status,"ok");assert.deepEqual(r.data,{stage:"native_journal_creation_observed",kind:"npc",parentFolderId:"mission",entryId:"new",name:"Capitão",npcModeConfirmed:true,persistenceConfirmed:false});assert.deepEqual(f.calls,["menu","choose","name","mode","close"]);assert.equal(f.p.members[0].characterName,"Antigo");assert.equal(f.flight(),false);});
@@ -85,4 +85,17 @@ test("11G4K durable checkpoint refusal prevents even the first native click",asy
  const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"};let n=0;
  const chromeApi={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async()=>[{frameId:0,result:{state:"menu_pointer",x:40,y:50}}]},debugger:{attach:async()=>{},detach:async()=>{},sendCommand:async()=>{n++}}};
  const r=await nativeAdapter({chromeApi}).control(ctx,{},"menu",async()=>false);assert.equal(n,0);assert.deepEqual(r,{state:"blocked",reason:"input_checkpoint_failed",preInput:true});
+});
+
+test("11G4P folder failure retains immediate and failure evidence, no duplicate click",async()=>{
+ const f=fixture({folderDialog:true,nameBlocked:true,evidence:true}),r=await f.run({...cmd,createSpec:{...spec,kind:"folder"}});
+ assert.equal(r.error,"npc_create_uncertain:folder_dialog_unverified:evidence_captured");
+ assert.deepEqual(f.calls,["menu","choose","name"]);assert.equal(f.flight(),true);
+ assert.deepEqual(f.evidence.map(x=>[x.stage,x.r.stage,x.r.reason]),[["after_choose","choose",null],["failure","name","folder_dialog_unverified"]]);
+});
+test("11G4P evidence timeout is bounded and never dispatches input",async()=>{
+ const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"};
+ const api={tabs:{get:async()=>({...ctx,active:true})},scripting:{executeScript:async()=>new Promise(()=>{})}};
+ const a=nativeAdapter({chromeApi:api,observeNaming:()=>{},evidenceTimeoutMs:5});
+ assert.deepEqual(await a.evidence(ctx,{rootId:"root",parentFolderId:"root",nonce:"op"}),{state:"capture_timeout"});
 });

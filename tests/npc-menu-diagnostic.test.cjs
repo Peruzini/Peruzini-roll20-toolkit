@@ -17,3 +17,9 @@ test("11G4N pending input uses passive naming inspection, never clicks, attaches
 test("11G4N pending operation without validated context cannot fall through to click diagnostic",async()=>{
  const policy={flight:async()=>({kind:"journal_creation",phase:"input_possible"}),pendingNamingContext:async()=>null};const r=await createDiagnostic({chromeApi:{},policy})();assert.equal(r.reason,"pending_scope_unverified");
 });
+
+test("11G4P retained evidence works without original browser context, without any input",async()=>{
+ const evidence={state:"naming_evidence_retained",requestId:"pending",evidence:{failure:{report:{state:"captured"}}}};
+ const policy={flight:async()=>({kind:"journal_creation",phase:"input_possible"}),readCreationEvidence:async()=>evidence,pendingNamingContext:async()=>{throw Error("must not inspect live page")}};
+ assert.deepEqual(await createDiagnostic({chromeApi:{},policy})(),evidence);
+});

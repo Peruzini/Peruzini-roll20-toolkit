@@ -189,6 +189,19 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  const checkpointGroup=async(a,progress)=>{const g=await groupFlight();if(g?.requestId===a.requestId)await store.set({[GROUP]:{...g,progress:progress.map(r=>({...r}))}})};
  const clearGroup=async a=>{const g=await groupFlight();if(!a||g?.requestId===a.requestId)await store.remove(GROUP)};
  const diagnosticContext=async()=>{const g=await get();if(!g)return null;const s=await scan();return s&&s.p.rootId===g.rootId&&same(g,await get())?{grant:g,rootId:g.rootId,context:s.context}:null};
+ // Operation-local bounded evidence, available only while the matching grant
+ // and uncertain creation flight remain current. No raw page or form values.
+ const recordCreationEvidence=async(a,requestId,stage,report)=>{
+  const allowed=["after_choose","failure"];
+  if(!allowed.includes(stage)||!report||typeof report!=="object")return false;
+  const lock=await flight();if(lock?.kind!=="journal_creation"||lock.phase!=="input_possible"||lock.requestId!==requestId||lock.grantId!==a.grant.grantId||!same(a.grant,await get())||!await access())return false;
+  if(lock.context?.tabId!==a.context.tabId||lock.context?.windowId!==a.context.windowId||lock.context?.url!==a.context.url)return false;
+  const encoded=JSON.stringify(report);if(encoded.length>16000)return false;
+  const evidence={...(lock.evidence??{}),[stage]:{observedAt:clock(),report:JSON.parse(encoded)}};
+  await store.set({[FLIGHT]:{...lock,evidence}});
+  const live=await flight();return live?.requestId===requestId&&live.evidence?.[stage]?.observedAt===evidence[stage].observedAt;
+ };
+ const readCreationEvidence=async()=>{const lock=await flight(),g=await get();if(lock?.kind!=="journal_creation"||lock.phase!=="input_possible"||!lock.evidence||!g||lock.grantId!==g.grantId||lock.rootId!==g.rootId||!await access())return null;return {state:"naming_evidence_retained",requestId:lock.requestId,evidence:lock.evidence}};
  const pendingNamingContext=async()=>{
   const f=await flight(),g=await get();
   if(f?.kind!=="journal_creation"||f.phase!=="input_possible"||!f.context||!g||f.grantId!==g.grantId||f.rootId!==g.rootId||f.target?.campaignId!==CAMPAIGN)return null;
@@ -202,7 +215,7 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  const pendingNamingCurrent=async a=>{const f=await flight();return !!a&&f?.kind==="journal_creation"&&f.phase==="input_possible"&&f.requestId===a.requestId&&f.grantId===a.grant.grantId&&f.rootId===a.rootId&&JSON.stringify(f.context)===JSON.stringify(a.context)&&same(a.grant,await get())&&await access()};
  const diagnosticCurrent=async a=>!!a&&same(a.grant,await get())&&await access();
  const status=async()=>{const g=await get();return {state:g?"npc_folder_approved":"npc_folder_idle",folderName:FOLDER,...(g?{campaignId:g.campaignId,rootId:g.rootId,approvedAt:g.approvedAt}:{})}};
- return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation,groupFlight,prepareGroup,groupCurrent,beginGroup,checkpointGroup,clearGroup,diagnosticContext,diagnosticCurrent,scopeReason,markCreationInput,reconcilePrepared,pendingNamingContext,pendingNamingCurrent};
+ return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation,groupFlight,prepareGroup,groupCurrent,beginGroup,checkpointGroup,clearGroup,diagnosticContext,diagnosticCurrent,scopeReason,markCreationInput,reconcilePrepared,pendingNamingContext,pendingNamingCurrent,recordCreationEvidence,readCreationEvidence};
 }
 function validQuery(q){return !!q&&Object.keys(q).length===3&&Number.isSafeInteger(q.offset)&&q.offset>=0&&q.offset<=2000&&Number.isSafeInteger(q.limit)&&q.limit>=1&&q.limit<=100&&(q.snapshot===null||typeof q.snapshot==="string"&&/^[a-f0-9]{64}$/.test(q.snapshot));}
 const api={inspectRoot,validPreview,validGrant,validQuery,createPolicy,KEY,FLIGHT,GROUP};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcFolderPolicy=api;

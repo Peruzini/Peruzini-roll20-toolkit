@@ -59,7 +59,9 @@ function observeNaming(a){
   if(heads.length!==1||heads[0].textContent.trim()!=="Peruzini NPC")return blocked("root_unverified");
   const clean=(v,n=100)=>String(v??"").trim().replace(/\s+/g," ").slice(0,n);
   const desc=e=>({tag:e.tagName.toLowerCase(),id:clean(e.id),classes:clean(typeof e.className==="string"?e.className:"",160),role:clean(e.getAttribute("role")),type:clean(e.getAttribute("type")),name:clean(e.getAttribute("name"))});
-  const lists=Array.from(root.children).filter(e=>e.tagName==="OL"&&e.classList.contains("dd-list"));
+  const target=a.parentFolderId?all(root,"li.dd-folder[data-globalfolderid]").concat([root]).filter(e=>e.getAttribute("data-globalfolderid")===a.parentFolderId):[root];
+  if(target.length!==1)return blocked("parent_unverified");const parent=target[0];
+  const lists=Array.from(parent.children).filter(e=>e.tagName==="OL"&&e.classList.contains("dd-list"));
   const folders=lists.length===1?Array.from(lists[0].children).filter(e=>e.classList.contains("dd-folder")).map(e=>({id:clean(e.getAttribute("data-globalfolderid")),name:clean(Array.from(e.children).find(h=>h.classList.contains("dd-content"))?.textContent,160)})).slice(0,100):[];
   // Exclude character-sheet dialogs entirely; never return input values,
   // GM notes, page text, HTML, character attributes or credentials.
@@ -76,7 +78,7 @@ function observeNaming(a){
    const buttons=all(d,'button,input[type="submit"],input[type="button"],[role="button"]').filter(vis).slice(0,12).map(e=>({...desc(e),label:folderLike?clean(e.tagName==="INPUT"?e.getAttribute("value"):e.textContent,60):""}));
    return {...desc(d),title:folderLike?title:"",folderLike,inputs:fields.slice(0,8).map(desc),buttons};
   });
-  const inline=all(root,'input[type="text"],input:not([type])').filter(vis).filter(e=>!e.closest('[data-itemid]')).slice(0,12).map(e=>({...desc(e),folderId:clean(e.closest('[data-globalfolderid]')?.getAttribute('data-globalfolderid'))}));
+  const inline=all(parent,'input[type="text"],input:not([type])').filter(vis).filter(e=>!e.closest('[data-itemid]')).slice(0,12).map(e=>({...desc(e),folderId:clean(e.closest('[data-globalfolderid]')?.getAttribute('data-globalfolderid'))}));
   return {state:"naming_diagnostic_observed",requestId:a.requestId,rootId:a.rootId,directFolders:folders,visibleDialogs:dialogs,inlineInputs:inline,menuVisible:all(document,'#journalmenu.d20contextmenu').some(vis)};
  }catch{return blocked("inspection_failed")}
 }
@@ -87,6 +89,7 @@ function createDiagnostic({chromeApi,policy,sleep=ms=>new Promise(r=>setTimeout(
    const blocked=reason=>({state:"naming_diagnostic_blocked",reason});
    if(pending.kind!=="journal_creation"||pending.phase!=="input_possible")return blocked("pending_not_creation_input");
    try{
+    const stored=await policy.readCreationEvidence?.();if(stored)return stored;
     const a=await policy.pendingNamingContext();if(!a)return blocked("pending_scope_unverified");
     const t=await chromeApi.tabs.get(a.context.tabId);if(!t.active||t.url!==a.context.url||t.windowId!==a.context.windowId)return blocked("editor_context_changed");
     const r=await chromeApi.scripting.executeScript({target:{tabId:a.context.tabId,frameIds:[0]},world:"MAIN",func:observeNaming,args:[{rootId:a.rootId,requestId:a.requestId}]});

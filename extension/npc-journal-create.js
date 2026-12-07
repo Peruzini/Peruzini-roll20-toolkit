@@ -154,21 +154,25 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
  const error=(c,reason)=>({version:c.version,requestId:c.requestId,target:c.target,status:"error",data:null,error:reason});
  return async c=>{
   const q=c.createSpec;if(!validSpec(q)||c.expiresAt<=clock())return error(c,"npc_create_invalid");
-  let started=false,completed=false,attempted=false;
+  let started=false,completed=false,attempted=false,session=null,arg=null,lastStage="prepare",evidenceSummary=null;
+  const capture=async(stage,reason=null)=>{
+   if(!session||!arg||!policy.recordCreationEvidence||!adapter.evidence)return null;
+   try{const report=await adapter.evidence(session.context,arg);const safe={stage:lastStage,reason,observation:report??{state:"capture_unavailable"}};if(!await policy.recordCreationEvidence(session,c.requestId,stage,safe))return null;return safe.observation.state==="naming_diagnostic_observed"?"captured":safe.observation.state==="capture_timeout"?"timeout":"unavailable";}catch{return null}
+  };
   try{
-   const session=await policy.prepareCreation(q,c.expiresAt);if(!session)return error(c,"npc_create_scope_blocked:"+(policy.scopeReason?.()??"policy_unavailable"));
+   session=await policy.prepareCreation(q,c.expiresAt);if(!session)return error(c,"npc_create_scope_blocked:"+(policy.scopeReason?.()??"policy_unavailable"));
    const before=session.preview,prior=allIds(before),matches=direct(before,q).filter(x=>norm(x.name)===norm(q.name));
    if(matches.length)return error(c,matches.length===1?"npc_create_name_exists":"npc_create_name_ambiguous");
    if(!await policy.beginCreation(session,c.requestId,c.target))return error(c,"npc_create_scope_blocked:"+(policy.scopeReason?.()??"policy_unavailable"));started=true;
    const guard=async()=>{if(clock()>=c.expiresAt)throw Error("deadline");const p=await policy.creationSnapshot(session);if(!p)throw Error(policy.scopeReason?.()??"scope_changed");return p};
-   const arg={nonce:c.requestId,rootId:session.rootId,parentFolderId:q.parentFolderId,kind:q.kind,name:q.name,deadline:c.expiresAt};
+   arg={nonce:c.requestId,rootId:session.rootId,parentFolderId:q.parentFolderId,kind:q.kind,name:q.name,deadline:c.expiresAt};
    const findNew=async()=>{const p=await guard(),found=direct(p,q).filter(x=>!prior.has(x.id));if(found.length>1)throw Error("multiple_new_entries");return found[0]??null};
    const assertNew=async id=>{const e=await findNew();if(!e||e.id!==id)throw Error("new_entry_changed");return e};
-   const step=async(stage,newId=null)=>{if(newId)await assertNew(newId);else await guard();const r=await adapter.control(session.context,{...arg,newId},stage);if(r?.state==="blocked"||!r)throw Error(r?.reason??"native_control_unverified");return r.state};
+   const step=async(stage,newId=null)=>{lastStage=stage;if(newId)await assertNew(newId);else await guard();const r=await adapter.control(session.context,{...arg,newId},stage);if(r?.state==="blocked"||!r)throw Error(r?.reason??"native_control_unverified");return r.state};
    // Hold the durable flight from the first native UI action. A partial
    // mouse dispatch may leave a contextual menu open even without creation.
    await guard();
-   attempted=true;
+   attempted=true;lastStage="menu";
    const menu=await adapter.control(session.context,{...arg,newId:null},"menu",()=>policy.markCreationInput?policy.markCreationInput(session,c.requestId):true);
    if(menu?.state==="blocked"&&menu.preInput===true){
     // The adapter positively attests that no native mouse command was sent.
@@ -179,7 +183,9 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    }
    if(menu?.state!=="menu_requested")throw Error(menu?.reason??"context_menu_unverified");
    if(await step("choose")!=="create_dispatched")throw Error("create_control_unverified");
-   let entry=null;
+   // Observe naming immediately, without extra clicks or journal traversal.
+   if(q.kind==="folder")await capture("after_choose");
+   lastStage="observe_new_entry";let entry=null;
    for(let n=0;n<8&&!entry;n++){entry=await findNew();if(!entry)await sleep(200);}
    if(q.kind==="folder"&&!entry){await step("name");for(let n=0;n<12&&!entry;n++){entry=await findNew();if(!entry)await sleep(200);}}
    if(!entry)throw Error("new_entry_unobserved");
@@ -211,11 +217,11 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    entry=await findNew();if(entry?.id!==newId||entry.name!==q.name)throw Error("new_entry_unconfirmed");
    if(!await adapter.release(session.context,c.requestId))throw Error("release_unconfirmed");if(await policy.clearFlight(c.requestId)===false)throw Error("flight_clear_unconfirmed");completed=true;
    return result(c,{stage:"native_journal_creation_observed",kind:q.kind,parentFolderId:q.parentFolderId,entryId:newId,name:q.name,npcModeConfirmed:q.kind==="npc",persistenceConfirmed:false});
-  }catch(e){const reason=/^[a-z_]{1,64}$/.test(e?.message??"")?e.message:"native_creation_uncertain";return error(c,(attempted?"npc_create_uncertain:":"npc_create_blocked:")+reason);}
+  }catch(e){const reason=/^[a-z_]{1,64}$/.test(e?.message??"")?e.message:"native_creation_uncertain";if(attempted&&q.kind==="folder")evidenceSummary=await capture("failure",reason);return error(c,(attempted?"npc_create_uncertain:":"npc_create_blocked:")+reason+(evidenceSummary?":evidence_"+evidenceSummary:""));}
   finally{if(started&&!attempted&&!completed)await policy.clearFlight(c.requestId);}
  };
 }
-function nativeAdapter({chromeApi,reader,identity}){
+function nativeAdapter({chromeApi,reader,identity,observeNaming=null,evidenceTimeoutMs=1800}){
  const inject=async(ctx,func,args,frameId=0)=>{const t=await chromeApi.tabs.get(ctx.tabId);if(!t.active||t.windowId!==ctx.windowId||t.url!==ctx.url)return null;const r=await chromeApi.scripting.executeScript({target:{tabId:ctx.tabId,frameIds:[frameId]},func,args});return r.length===1&&r[0].frameId===frameId?r[0].result:null};
  return {
   control:async(ctx,a,s,beforeInput=async()=>true)=>{
@@ -252,6 +258,13 @@ function nativeAdapter({chromeApi,reader,identity}){
    }catch{return blocked(inputStarted?"context_menu_input_failed":attached?"context_menu_preflight_failed":"native_preflight_failed")}
    finally{if(attached)try{await chromeApi.debugger.detach(target)}catch{}}
 
+  },
+  evidence:async(ctx,a)=>{
+   if(!observeNaming)return null;let timer;
+   try{const t=await chromeApi.tabs.get(ctx.tabId);if(!t.active||t.windowId!==ctx.windowId||t.url!==ctx.url)return {state:"capture_context_changed"};
+    const read=chromeApi.scripting.executeScript({target:{tabId:ctx.tabId,frameIds:[0]},world:"MAIN",func:observeNaming,args:[{rootId:a.rootId,parentFolderId:a.parentFolderId,requestId:a.nonce}]}).then(r=>r.length===1&&r[0].frameId===0?r[0].result:{state:"capture_unavailable"},()=>({state:"capture_unavailable"}));
+    return await Promise.race([read,new Promise(resolve=>{timer=setTimeout(()=>resolve({state:"capture_timeout"}),evidenceTimeoutMs)})]);
+   }catch{return {state:"capture_unavailable"}}finally{clearTimeout(timer)}
   },
   dialog:(ctx,id)=>inject(ctx,id=>{const ds=Array.from(document.querySelectorAll(".ui-dialog")).filter(d=>d.getClientRects().length&&getComputedStyle(d).visibility==="visible"&&getComputedStyle(d).display!=="none");if(!ds.length)return "none";if(ds.length!==1)return "foreign";const d=ds[0],ids=[d,...Array.from(d.querySelectorAll("[data-characterid],[data-character-id]")).filter(e=>e.closest(".ui-dialog")===d)].flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);return ids.length&&ids.every(x=>x===id)?"owned":"foreign"},[id]),
   identity:async(ctx,id,name)=>{const s=await reader.scan(ctx.tabId),i=s.resolved?.identity;return identity.targetMatches(s.resolved,{campaignId:"21274538",characterId:id})&&i.characterName===name?i:null},
