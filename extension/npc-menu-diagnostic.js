@@ -79,7 +79,8 @@ function observeNaming(a){
    return {...desc(d),title:folderLike?title:"",folderLike,inputs:fields.slice(0,8).map(desc),buttons};
   });
   const inline=all(parent,'input[type="text"],input:not([type])').filter(vis).filter(e=>!e.closest('[data-itemid]')).slice(0,12).map(e=>({...desc(e),folderId:clean(e.closest('[data-globalfolderid]')?.getAttribute('data-globalfolderid'))}));
-  return {state:"naming_diagnostic_observed",requestId:a.requestId,rootId:a.rootId,directFolders:folders,visibleDialogs:dialogs,inlineInputs:inline,menuVisible:all(document,'#journalmenu.d20contextmenu').some(vis)};
+  const directCharacters=all(parent,"[data-itemid]").filter(e=>e.closest("[data-globalfolderid]")===parent&&e.classList.contains("character")&&!e.classList.contains("handout")&&vis(e)).slice(0,100).map(e=>({id:clean(e.getAttribute("data-itemid")),name:clean(all(e,".name").find(n=>n.closest("[data-itemid]")===e)?.textContent,160)}));
+  return {state:"naming_diagnostic_observed",requestId:a.requestId,rootId:a.rootId,parentFolderId:a.parentFolderId??a.rootId,directFolders:folders,directCharacters,visibleDialogs:dialogs,inlineInputs:inline,menuVisible:all(document,'#journalmenu.d20contextmenu').some(vis)};
  }catch{return blocked("inspection_failed")}
 }
 function createDiagnostic({chromeApi,policy,sleep=ms=>new Promise(r=>setTimeout(r,ms)),nonce=()=>crypto.randomUUID()}){

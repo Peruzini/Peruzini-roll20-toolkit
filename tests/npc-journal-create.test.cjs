@@ -55,7 +55,7 @@ test("11G4E captured native Journal menu is selected by exact container and LI l
  root.querySelectorAll=q=>q==="li.dd-folder[data-globalfolderid]"?[parent]:[];
  parent.querySelectorAll=()=>[];
  menu.visible=false;
- global.document={querySelectorAll:q=>q==="#journalfolderroot"?[root]:q==="div#journalmenu.d20contextmenu"?[menu]:[],elementFromPoint:()=>menu.visible?folder:head};
+ global.document={addEventListener(){},removeEventListener(){},querySelectorAll:q=>q==="#journalfolderroot"?[root]:q==="div#journalmenu.d20contextmenu"?[menu]:[],elementFromPoint:()=>menu.visible?folder:head};
  global.getComputedStyle=e=>({visibility:"visible",display:e.visible?"block":"none"});
  const a={nonce:"fixture",rootId:"root",parentFolderId:"root",kind:"folder",name:"Test",deadline:Date.now()+2000};
  try{delete global.__peruziniNpcCreate11D;assert.equal((await controlCreation(a,"menu")).state,"menu_pointer");menu.visible=true;assert.deepEqual(await controlCreation(a,"choose"),{state:"choose_pointer",x:50,y:20});assert.deepEqual(await controlCreation(a,"choose_pointer"),{state:"choose_pointer",x:50,y:20});assert.equal(folder.clicked,undefined);assert.equal(character.clicked,undefined);assert.equal(danger.clicked,undefined);assert.equal((await controlCreation(a,"choose")).reason,"ui_busy");}
@@ -141,7 +141,7 @@ test("11G4T fresh folder modal is bound to exact input and confirm, preexisting 
  root.querySelectorAll=q=>q==="li.dd-folder[data-globalfolderid]"?[parent]:[];parent.querySelectorAll=()=>[];
  popup.querySelectorAll=q=>q==='input.swal2-input[type="text"]'?[input]:q==="button.swal2-confirm"?[confirm]:[];
  input.value="";input.focus=()=>{global.document.activeElement=input};input.select=()=>{input.selectionStart=0;input.selectionEnd=input.value.length};
- global.document={querySelectorAll:q=>q==="#journalfolderroot"?[root]:q.includes("swal2-popup")||q==='[role="dialog"],.ui-dialog,dialog'?[popup]:[],elementFromPoint:()=>popup.visible?confirm:head};
+ global.document={addEventListener(){},removeEventListener(){},querySelectorAll:q=>q==="#journalfolderroot"?[root]:q.includes("swal2-popup")||q==='[role="dialog"],.ui-dialog,dialog'?[popup]:[],elementFromPoint:()=>popup.visible?confirm:head};
  global.getComputedStyle=e=>({visibility:"visible",display:e.visible?"block":"none"});
  const a={nonce:"fixture",rootId:"root",parentFolderId:"root",kind:"folder",name:"Test",deadline:Date.now()+30000};
  try{delete global.__peruziniNpcCreate11D;assert.equal((await controlCreation(a,"menu")).reason,"ui_busy");
@@ -149,4 +149,31 @@ test("11G4T fresh folder modal is bound to exact input and confirm, preexisting 
  assert.equal((await controlCreation(a,"name")).state,"swal_name_ready");assert.equal((await controlCreation(a,"swal_name_pointer")).reason,"folder_name_unverified");
  input.value="Test";assert.deepEqual(await controlCreation(a,"swal_name_pointer"),{state:"swal_name_pointer",x:50,y:20});assert.deepEqual(await controlCreation(a,"swal_name_commit"),{state:"swal_name_pointer",x:50,y:20});assert.equal((await controlCreation(a,"swal_name_commit")).reason,"folder_dialog_unverified");
  }finally{global.document=old.doc;global.getComputedStyle=old.style;if(old.key===undefined)delete global.__peruziniNpcCreate11D;else global.__peruziniNpcCreate11D=old.key}
+});
+
+test("11G4W stable nested-folder lineage permits detached DOM replacement only after trusted context provenance",async()=>{
+ const {controlCreation}=require("../extension/npc-journal-create.js"),old={doc:global.document,style:global.getComputedStyle,key:global.__peruziniNpcCreate11D};
+ const make=(tag,txt="",attrs={})=>({tagName:tag,textContent:txt,children:[],isConnected:true,disabled:false,visible:true,attrs,classList:{contains:k=>(attrs.class||"").split(" ").includes(k)},getAttribute:k=>attrs[k]??null,getClientRects(){return this.visible?[{}]:[]},getBoundingClientRect:()=>({left:0,right:100,top:0,bottom:40}),closest:()=>null,scrollIntoView(){},contains(n){return n===this||this.children.some(c=>c.contains(n))}});
+ const link=(p,...children)=>{p.children=children;for(const c of children)c.parentElement=p};
+ const journal=make("OL"),root=make("LI","",{"data-globalfolderid":"root",class:"dd-folder"}),rootHead=make("DIV","Peruzini NPC",{class:"dd-content"}),rootList=make("OL","",{class:"dd-list"});
+ const nested=(label="Mission")=>{const p=make("LI","",{"data-globalfolderid":"mission",class:"dd-folder"}),h=make("DIV",label,{class:"dd-content"});link(p,h);p.querySelectorAll=()=>[];return {p,h}};
+ let current=nested();link(journal,root);link(root,rootHead,rootList);link(rootList,current.p);
+ const menu=make("DIV"),ul=make("UL"),folder=make("LI","Add Subfolder"),npc=make("LI","Add Character"),handout=make("LI","Add Handout");link(menu,ul);link(ul,folder,npc,handout);menu.visible=false;
+ journal.querySelectorAll=q=>q==="li.dd-folder[data-globalfolderid]"?[root,current.p]:[];
+ let listener;global.document={addEventListener:(type,f)=>{assert.equal(type,"contextmenu");listener=f},removeEventListener(){},querySelectorAll:q=>q==="#journalfolderroot"?[journal]:q==="div#journalmenu.d20contextmenu"?[menu]:[],elementFromPoint:()=>menu.visible?npc:current.h};
+ global.getComputedStyle=e=>({visibility:"visible",display:e.visible?"block":"none"});
+ const a={nonce:"fixture",rootId:"root",parentFolderId:"mission",kind:"npc",name:"Test",deadline:Date.now()+30000};
+ const replace=(label="Mission")=>{current.p.isConnected=false;current.h.isConnected=false;current=nested(label);link(rootList,current.p)};
+ try{delete global.__peruziniNpcCreate11D;
+ assert.equal((await controlCreation(a,"menu")).state,"menu_pointer");assert.equal((await controlCreation(a,"menu_pointer")).state,"menu_pointer");
+ listener({isTrusted:true,button:2,target:current.h});replace();menu.visible=true;
+ assert.equal((await controlCreation(a,"choose")).state,"choose_pointer");replace();
+ assert.equal((await controlCreation(a,"choose_pointer")).state,"choose_pointer");assert.equal(global.__peruziniNpcCreate11D.rebinds,2);
+ replace("Other");assert.equal((await controlCreation(a,"name")).reason,"ownership_lineage_changed");
+ }finally{global.document=old.doc;global.getComputedStyle=old.style;if(old.key===undefined)delete global.__peruziniNpcCreate11D;else global.__peruziniNpcCreate11D=old.key}
+});
+test("11G4W NPC creation failure captures exact stage and retains lock",async()=>{
+ const f=fixture({blockCreate:true,evidence:true}),r=await f.run(cmd);
+ assert.equal(r.error,"npc_create_uncertain:create_control_unverified:evidence_captured");assert.equal(f.flight(),true);
+ assert.deepEqual(f.evidence.map(x=>[x.stage,x.r.stage]),[["failure","choose"]]);
 });

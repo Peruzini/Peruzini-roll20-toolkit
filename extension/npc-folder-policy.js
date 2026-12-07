@@ -170,7 +170,7 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  const reconcilePrepared=async()=>{const f=await flight();if(f?.kind!=="journal_creation"||f.phase!=="prepared"||!f.context)return false;
   const g=await get();if(!g||g.grantId!==f.grantId||g.rootId!==f.rootId)return false;
   const s=await scan();if(!s||s.p.rootId!==f.rootId||s.p.campaignId!==f.target?.campaignId||JSON.stringify(s.context)!==JSON.stringify(f.context))return false;
-  const r=await chromeApi.scripting.executeScript({target:{tabId:s.context.tabId,frameIds:[0]},func:nonce=>{const m=globalThis.__peruziniNpcCreate11D;if(m&&m.nonce!==nonce)return false;if(m)delete globalThis.__peruziniNpcCreate11D;return true},args:[f.requestId]});
+  const r=await chromeApi.scripting.executeScript({target:{tabId:s.context.tabId,frameIds:[0]},func:nonce=>{const m=globalThis.__peruziniNpcCreate11D;if(m&&m.nonce!==nonce)return false;if(m){if(m.contextListener)document.removeEventListener("contextmenu",m.contextListener,true);delete globalThis.__peruziniNpcCreate11D;}return true},args:[f.requestId]});
   if(r.length!==1||r[0].frameId!==0||r[0].result!==true||!same(g,await get()))return false;
   const live=await flight();if(live?.requestId!==f.requestId||live.phase!=="prepared")return false;
   return clearFlight(f.requestId);

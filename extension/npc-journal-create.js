@@ -22,6 +22,21 @@ async function controlCreation(a,stage){
   const parents=folders.filter(e=>e.getAttribute("data-globalfolderid")===a.parentFolderId);
   if(rootsById.length!==1||parents.length!==1||!(rootsById[0]===parents[0]||rootsById[0].contains(parents[0])))return fail("parent_unverified");
   const parent=parents[0],dialogs=all(document,".ui-dialog").filter(visible);
+  // Stable folder identity: exact ancestry of unique IDs and header names
+  // within the authorized root. Never adopt another folder or document.
+  const lineage=e=>{
+   const path=[];let current=e;
+   for(let depth=0;current&&depth<=20;depth++){
+    const fid=current.getAttribute("data-globalfolderid"),headers=Array.from(current.children).filter(h=>h.classList.contains("dd-content"));
+    if(!fid||folders.filter(f=>f.getAttribute("data-globalfolderid")===fid).length!==1||headers.length!==1||!headers[0].textContent.trim())return null;
+    path.push([fid,headers[0].textContent.trim()]);
+    if(current===rootsById[0])return JSON.stringify(path);
+    const list=current.parentElement,up=list?.parentElement;
+    if(list?.tagName!=="OL"||!list.classList.contains("dd-list")||!folders.includes(up))return null;
+    current=up;
+   }return null;
+  };
+  const path=lineage(parent);if(!path)return fail("parent_lineage_unverified");
   const swalSelector=".swal2-popup.swal2-modal[role=\"dialog\"]",swals=()=>all(document,swalSelector).filter(visible);
   // Structure captured on the real Roll20 Journal, 2026-12-06:
   // div#journalmenu.d20contextmenu > ul > li.
@@ -46,10 +61,38 @@ async function controlCreation(a,stage){
    const h=headers[0];h.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
    const r=h.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2,hit=document.elementFromPoint(x,y);
    if(!hit||(hit!==h&&!h.contains(hit)))return fail("parent_obstructed");
-   globalThis[key]={nonce:a.nonce,parent,chosen:false,edited:false,named:false,sheet:false,x,y,header:h,baseline:menus()};
+   const marker={nonce:a.nonce,rootId:a.rootId,parentId:a.parentFolderId,path,kind:a.kind,name:a.name,parent,chosen:false,edited:false,named:false,sheet:false,x,y,header:h,baseline:menus(),trustedContext:false,foreignContext:false,rebinds:0};
+   marker.contextListener=e=>{
+    if(globalThis[key]!==marker||!e.isTrusted)return;
+    const target=e.target;
+    if(e.button===2&&marker.header.isConnected&&(target===marker.header||marker.header.contains(target))&&!marker.trustedContext)marker.trustedContext=true;
+    else marker.foreignContext=true;
+   };
+   document.addEventListener("contextmenu",marker.contextListener,true);
+   globalThis[key]=marker;
    return {state:"menu_pointer",x,y};
   }
-  const owned=globalThis[key];if(!owned||owned.nonce!==a.nonce||owned.parent!==parent)return fail("ownership");
+  const owned=globalThis[key];
+  if(!owned)return fail("ownership_marker_missing");
+  if(owned.nonce!==a.nonce||owned.rootId!==a.rootId||owned.parentId!==a.parentFolderId||owned.kind!==a.kind||owned.name!==a.name)return fail("ownership_mismatch");
+  if(owned.path!==path)return fail("ownership_lineage_changed");
+  if(owned.foreignContext)return fail("ownership_foreign_context");
+  if(owned.parent!==parent){
+   // Rebind only when the old object is detached and the exact same stable
+   // folder lineage is present. Before menu selection, require provenance
+   // from the trusted right-click (unless it has not yet been sent).
+   if(owned.parent.isConnected)return fail("ownership_parent_ambiguous");
+   if(stage!=="menu_pointer"&&!owned.trustedContext)return fail("ownership_context_unverified");
+   const headers=Array.from(parent.children).filter(e=>e.classList.contains("dd-content")&&enabled(e));
+   if(headers.length!==1)return fail("ownership_header_unverified");
+   owned.parent=parent;owned.header=headers[0];owned.rebinds++;
+  }
+  if(stage==="menu_pointer"&&owned.header.parentElement!==parent){
+   if(owned.header.isConnected)return fail("ownership_header_ambiguous");
+   const headers=Array.from(parent.children).filter(e=>e.classList.contains("dd-content")&&enabled(e));
+   if(headers.length!==1)return fail("ownership_header_unverified");
+   owned.header=headers[0];owned.rebinds++;
+  }
   if(stage==="menu_pointer"){
    const h=owned.header;if(!enabled(h)||h.parentElement!==parent)return fail("parent_control");
    const r=h.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2,hit=document.elementFromPoint(x,y);
@@ -61,7 +104,7 @@ async function controlCreation(a,stage){
    const labels=a.kind==="folder"?folderLabels:characterLabels;
    let found=false;
    for(let n=0;n<10&&Date.now()<a.deadline;n++){
-    if(!parent.isConnected||globalThis[key]!==owned||all(document,".ui-dialog").some(visible)||swals().length)return fail("ui_busy");
+    if(!parent.isConnected||globalThis[key]!==owned||owned.foreignContext||all(document,".ui-dialog").some(visible)||swals().length)return fail("ui_busy");
     const visibleMenus=menus();
     if(visibleMenus.length>1)return fail("context_menu_ambiguous");
     const menu=visibleMenus[0];
@@ -217,7 +260,7 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    if(menu?.state!=="menu_requested")throw Error(menu?.reason??"context_menu_unverified");
    if(await step("choose")!=="create_dispatched")throw Error("create_control_unverified");
    // Observe naming immediately, without extra clicks or journal traversal.
-   if(q.kind==="folder")await capture("after_choose");
+   await capture("after_choose");
    lastStage="observe_new_entry";let entry=null;
    for(let n=0;n<8&&!entry;n++){entry=await findNew();if(!entry)await sleep(200);}
    if(q.kind==="folder"&&!entry){await step("name");for(let n=0;n<12&&!entry;n++){entry=await findNew();if(!entry)await sleep(200);}}
@@ -231,7 +274,7 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    }
    if(entry.name!==q.name){
     if(q.kind==="npc"){
-     await assertNew(newId);let named=await adapter.control(session.context,{...arg,newId},"name");
+     lastStage="name";await assertNew(newId);let named=await adapter.control(session.context,{...arg,newId},"name");
      if(named?.state==="blocked"&&named.reason==="name_control_unverified"){await step("edit",newId);await sleep(250);await step("name",newId);}
      else if(named?.state!=="name_dispatched")throw Error(named?.reason??"name_commit_uncertain");
     }else await step("name",newId);
@@ -250,7 +293,7 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    entry=await findNew();if(entry?.id!==newId||entry.name!==q.name)throw Error("new_entry_unconfirmed");
    if(!await adapter.release(session.context,c.requestId))throw Error("release_unconfirmed");if(await policy.clearFlight(c.requestId)===false)throw Error("flight_clear_unconfirmed");completed=true;
    return result(c,{stage:"native_journal_creation_observed",kind:q.kind,parentFolderId:q.parentFolderId,entryId:newId,name:q.name,npcModeConfirmed:q.kind==="npc",persistenceConfirmed:false});
-  }catch(e){const reason=/^[a-z_]{1,64}$/.test(e?.message??"")?e.message:"native_creation_uncertain";if(attempted&&q.kind==="folder")evidenceSummary=await capture("failure",reason);return error(c,(attempted?"npc_create_uncertain:":"npc_create_blocked:")+reason+(evidenceSummary?":evidence_"+evidenceSummary:""));}
+  }catch(e){const reason=/^[a-z_]{1,64}$/.test(e?.message??"")?e.message:"native_creation_uncertain";if(attempted)evidenceSummary=await capture("failure",reason);return error(c,(attempted?"npc_create_uncertain:":"npc_create_blocked:")+reason+(evidenceSummary?":evidence_"+evidenceSummary:""));}
   finally{if(started&&!attempted&&!completed)await policy.clearFlight(c.requestId);}
  };
 }
@@ -344,7 +387,7 @@ function nativeAdapter({chromeApi,reader,identity,observeNaming=null,evidenceTim
   dialog:(ctx,id)=>inject(ctx,id=>{const ds=Array.from(document.querySelectorAll(".ui-dialog")).filter(d=>d.getClientRects().length&&getComputedStyle(d).visibility==="visible"&&getComputedStyle(d).display!=="none");if(!ds.length)return "none";if(ds.length!==1)return "foreign";const d=ds[0],ids=[d,...Array.from(d.querySelectorAll("[data-characterid],[data-character-id]")).filter(e=>e.closest(".ui-dialog")===d)].flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);return ids.length&&ids.every(x=>x===id)?"owned":"foreign"},[id]),
   identity:async(ctx,id,name)=>{const s=await reader.scan(ctx.tabId),i=s.resolved?.identity;return identity.targetMatches(s.resolved,{campaignId:"21274538",characterId:id})&&i.characterName===name?i:null},
   mode:(ctx,i)=>inject(ctx,chooseNpcMode,[i],i.frameId),
-  release:(ctx,nonce)=>inject(ctx,nonce=>{const m=globalThis.__peruziniNpcCreate11D;if(m&&m.nonce!==nonce)return false;if(m)delete globalThis.__peruziniNpcCreate11D;return true},[nonce])
+  release:(ctx,nonce)=>inject(ctx,nonce=>{const m=globalThis.__peruziniNpcCreate11D;if(m&&m.nonce!==nonce)return false;if(m){if(m.contextListener)document.removeEventListener("contextmenu",m.contextListener,true);delete globalThis.__peruziniNpcCreate11D;}return true},[nonce])
  };
 }
 const api={validSpec,createCreator,nativeAdapter,controlCreation,chooseNpcMode};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcJournalCreate=api;
