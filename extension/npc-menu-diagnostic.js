@@ -70,7 +70,7 @@ function observeNaming(a){
   const dialogs=unique.slice(0,12).map(d=>{
    if(d.matches('[data-characterid],[data-character-id]')||d.querySelector('[data-characterid],[data-character-id],.charsheet,iframe,[contenteditable="true"]'))return {excluded:true};
    const fields=all(d,'input[type="text"],input:not([type])').filter(vis);
-   const titles=all(d,'.ui-dialog-title,.modal-title,[data-dialog-title]').filter(vis);
+   const titles=all(d,'.ui-dialog-title,.modal-title,.swal2-title,[data-dialog-title]').filter(vis);
    const title=titles.length===1?clean(titles[0].textContent):"";
    // Only folder/naming-like dialog labels; unknown dialogs get structural
    // metadata, without arbitrary body/title text or form values.

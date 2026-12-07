@@ -22,6 +22,7 @@ async function controlCreation(a,stage){
   const parents=folders.filter(e=>e.getAttribute("data-globalfolderid")===a.parentFolderId);
   if(rootsById.length!==1||parents.length!==1||!(rootsById[0]===parents[0]||rootsById[0].contains(parents[0])))return fail("parent_unverified");
   const parent=parents[0],dialogs=all(document,".ui-dialog").filter(visible);
+  const swalSelector=".swal2-popup.swal2-modal[role=\"dialog\"]",swals=()=>all(document,swalSelector).filter(visible);
   // Structure captured on the real Roll20 Journal, 2026-12-06:
   // div#journalmenu.d20contextmenu > ul > li.
   const menuSelector="div#journalmenu.d20contextmenu";
@@ -32,7 +33,7 @@ async function controlCreation(a,stage){
   const menuItems=m=>Array.from(m.children).filter(e=>e.tagName==="UL").flatMap(u=>Array.from(u.children).filter(e=>e.tagName==="LI"&&enabled(e)));
   const key="__peruziniNpcCreate11D";
   if(stage==="menu"){
-   if(dialogs.length||menus().length||globalThis[key])return fail("ui_busy");
+   if(dialogs.length||swals().length||menus().length||globalThis[key])return fail("ui_busy");
    const headers=Array.from(parent.children).filter(e=>e.classList.contains("dd-content")&&enabled(e));
    if(headers.length!==1)return fail("parent_control");
    // Check names directly as well as policy inventory; archived entries
@@ -56,11 +57,11 @@ async function controlCreation(a,stage){
    return {state:"menu_pointer",x,y};
   }
   if(stage==="choose"||stage==="choose_pointer"){
-   if(owned.chosen||dialogs.length||(stage==="choose"&&owned.selection)||(stage==="choose_pointer"&&!owned.selection))return fail("ui_busy");
+   if(owned.chosen||dialogs.length||swals().length||(stage==="choose"&&owned.selection)||(stage==="choose_pointer"&&!owned.selection))return fail("ui_busy");
    const labels=a.kind==="folder"?folderLabels:characterLabels;
    let found=false;
    for(let n=0;n<10&&Date.now()<a.deadline;n++){
-    if(!parent.isConnected||globalThis[key]!==owned||all(document,".ui-dialog").some(visible))return fail("ui_busy");
+    if(!parent.isConnected||globalThis[key]!==owned||all(document,".ui-dialog").some(visible)||swals().length)return fail("ui_busy");
     const visibleMenus=menus();
     if(visibleMenus.length>1)return fail("context_menu_ambiguous");
     const menu=visibleMenus[0];
@@ -99,6 +100,30 @@ async function controlCreation(a,stage){
    const names=rows.length===1?all(rows[0],".name").filter(e=>e.closest("[data-itemid]")===rows[0]&&enabled(e)):[];
    if(names.length!==1||!click(names[0]))return fail("new_character_control");
    return {state:"opened"};
+  }
+  // SweetAlert2 controls observed on the real Journal (11G4S).
+  // Only a fresh modal after this operation's verified Add Subfolder action.
+  if((stage==="name"||stage==="swal_name_pointer"||stage==="swal_name_commit")&&a.kind==="folder"&&!a.newId&&(swals().length||stage!=="name")){
+   if(owned.named||owned.selection?.kind!=="folder"||dialogs.length)return fail("folder_dialog_unverified");
+   const popups=swals();if(popups.length!==1)return fail("folder_dialog_unverified");
+   const popup=popups[0];
+   if(all(document,'[role="dialog"],.ui-dialog,dialog').filter(visible).some(d=>d!==popup&&!popup.contains(d)))return fail("folder_dialog_unverified");
+   const inputs=all(popup,'input.swal2-input[type="text"]').filter(e=>enabled(e)&&!e.readOnly&&e.closest(swalSelector)===popup);
+   const confirms=all(popup,'button.swal2-confirm').filter(e=>enabled(e)&&e.closest(swalSelector)===popup);
+   if(inputs.length!==1||confirms.length!==1)return fail("folder_dialog_controls_unverified");
+   const input=inputs[0],confirm=confirms[0];
+   if(stage==="name"){
+    if(owned.swal)return fail("name_already_attempted");
+    owned.swal={popup,input,confirm};input.focus();input.select();
+    if(document.activeElement!==input||input.selectionStart!==0||input.selectionEnd!==input.value.length)return fail("name_focus");
+    return {state:"swal_name_ready"};
+   }
+   const bound=owned.swal;if(!bound||bound.popup!==popup||bound.input!==input||bound.confirm!==confirm||input.value!==a.name)return fail("folder_name_unverified");
+   const r=confirm.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2,hit=document.elementFromPoint(x,y);
+   if(!Number.isFinite(x)||!Number.isFinite(y)||r.right<=r.left||r.bottom<=r.top||!hit||(hit!==confirm&&!confirm.contains(hit)))return fail("save_control_unverified");
+   if(stage==="swal_name_pointer"){bound.x=x;bound.y=y;return {state:"swal_name_pointer",x,y};}
+   if(bound.x!==x||bound.y!==y)return fail("save_pointer_changed");
+   owned.named=true;return {state:"swal_name_pointer",x,y};
   }
   if(stage==="name"){
    if(owned.named)return fail("name_already_attempted");
@@ -176,7 +201,7 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    arg={nonce:c.requestId,rootId:session.rootId,parentFolderId:q.parentFolderId,kind:q.kind,name:q.name,deadline:c.expiresAt};
    const findNew=async()=>{const p=await guard(),found=direct(p,q).filter(x=>!prior.has(x.id));if(found.length>1)throw Error("multiple_new_entries");return found[0]??null};
    const assertNew=async id=>{const e=await findNew();if(!e||e.id!==id)throw Error("new_entry_changed");return e};
-   const step=async(stage,newId=null)=>{lastStage=stage;if(newId)await assertNew(newId);else await guard();const r=await adapter.control(session.context,{...arg,newId},stage,stage==="choose"?async()=>{await guard();return true}:undefined);if(r?.state==="blocked"||!r)throw Error(r?.reason??"native_control_unverified");return r.state};
+   const step=async(stage,newId=null)=>{lastStage=stage;if(newId)await assertNew(newId);else await guard();const r=await adapter.control(session.context,{...arg,newId},stage,(stage==="choose"||stage==="name")?async()=>{await guard();return true}:undefined);if(r?.state==="blocked"||!r)throw Error(r?.reason??"native_control_unverified");return r.state};
    // Hold the durable flight from the first native UI action. A partial
    // mouse dispatch may leave a contextual menu open even without creation.
    await guard();
@@ -250,6 +275,29 @@ function nativeAdapter({chromeApi,reader,identity,observeNaming=null,evidenceTim
      await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mouseReleased",x:p.x,y:p.y,button:"left",buttons:0,clickCount:1});
      return {state:"create_dispatched"};
     }catch{return blocked(inputStarted?"create_input_uncertain":"create_preflight_failed")}
+    finally{if(attached)try{await chromeApi.debugger.detach(target)}catch{}}
+   }
+   if(s==="name"&&a.kind==="folder"&&!a.newId){
+    const target={tabId:ctx.tabId};let attached=false,started=false;
+    const blocked=reason=>({state:"blocked",reason});
+    const current=async()=>{const t=await chromeApi.tabs.get(ctx.tabId);return t.active&&t.windowId===ctx.windowId&&t.url===ctx.url&&Date.now()<a.deadline&&await chromeApi.permissions.contains({permissions:["debugger"]})&&(await chromeApi.windows.get(ctx.windowId)).focused};
+    try{
+     if(!await current()||!await beforeInput())return blocked("name_context_changed");
+     await chromeApi.debugger.attach(target,"1.3");attached=true;
+     if(!await current())return blocked("name_context_changed");
+     const ready=await inject(ctx,controlCreation,[a,"name"]);
+     if(ready?.state!=="swal_name_ready")return ready;
+     if(!await current())return blocked("name_context_changed");
+     started=true;
+     await chromeApi.debugger.sendCommand(target,"Input.insertText",{text:a.name});
+     const p=await inject(ctx,controlCreation,[a,"swal_name_pointer"]);if(p?.state!=="swal_name_pointer"||!Number.isFinite(p.x)||!Number.isFinite(p.y))return blocked(p?.reason??"folder_name_unverified");
+     if(!await beforeInput()||!await current())return blocked("name_context_changed");
+     const again=await inject(ctx,controlCreation,[a,"swal_name_commit"]);if(again?.state!=="swal_name_pointer"||again.x!==p.x||again.y!==p.y)return blocked(again?.reason??"save_pointer_changed");
+     if(!await current())return blocked("name_context_changed");
+     await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mousePressed",x:p.x,y:p.y,button:"left",buttons:1,clickCount:1});
+     await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mouseReleased",x:p.x,y:p.y,button:"left",buttons:0,clickCount:1});
+     return {state:"name_dispatched"};
+    }catch{return blocked(started?"name_input_uncertain":"name_preflight_failed")}
     finally{if(attached)try{await chromeApi.debugger.detach(target)}catch{}}
    }
    if(s!=="menu")return inject(ctx,controlCreation,[a,s]);

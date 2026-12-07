@@ -118,3 +118,35 @@ test("11G4R failed native selection press is uncertain and is never replayed",as
  const api={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async()=>[{frameId:0,result:{state:"choose_pointer",x:101,y:202}}]},debugger:{attach:async()=>{},detach:async()=>{},sendCommand:async()=>{sent++;throw Error("transport")}}};
  const r=await nativeAdapter({chromeApi:api}).control(ctx,{deadline:Date.now()+30000},"choose");assert.deepEqual(r,{state:"blocked",reason:"create_input_uncertain"});assert.equal(sent,1);
 });
+
+test("11G4T SweetAlert2 name entry sends native insertText and one confirm click",async()=>{
+ const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},calls=[];
+ const api={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async o=>{const stage=o.args[1];calls.push(stage);return [{frameId:0,result:stage==="name"?{state:"swal_name_ready"}:{state:"swal_name_pointer",x:120,y:220}}]}},debugger:{attach:async()=>calls.push("attach"),detach:async()=>calls.push("detach"),sendCommand:async(_t,m,p)=>{if(m==="Input.insertText"){assert.deepEqual(p,{text:"Homologação"});calls.push("text")}else{assert.equal(m,"Input.dispatchMouseEvent");assert.equal(p.button,"left");assert.equal(p.x,120);assert.equal(p.y,220);calls.push(p.type)}}}};
+ const r=await nativeAdapter({chromeApi:api}).control(ctx,{kind:"folder",newId:null,name:"Homologação",deadline:Date.now()+30000},"name",async()=>{calls.push("scope");return true});assert.equal(r.state,"name_dispatched");
+ assert.deepEqual(calls,["scope","attach","name","text","swal_name_pointer","scope","swal_name_commit","mousePressed","mouseReleased","detach"]);
+});
+test("11G4T name mismatch, grant revocation or moved confirm refuses confirmation",async()=>{
+ const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"};
+ for(const reason of ["value","grant","pointer","input"]){let textCalls=0,clicks=0,scopes=0;
+ const api={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async o=>{const stage=o.args[1];return [{frameId:0,result:stage==="name"?{state:"swal_name_ready"}:reason==="value"?{state:"blocked",reason:"folder_name_unverified"}:{state:"swal_name_pointer",x:reason==="pointer"&&stage==="swal_name_commit"?121:120,y:220}}]}},debugger:{attach:async()=>{},detach:async()=>{},sendCommand:async(_t,m)=>{if(m==="Input.insertText"){textCalls++;if(reason==="input")throw Error("transport")}else clicks++}}};
+ const r=await nativeAdapter({chromeApi:api}).control(ctx,{kind:"folder",name:"Test",deadline:Date.now()+30000},"name",async()=>++scopes===1||reason!=="grant");assert.equal(r.state,"blocked");assert.equal(textCalls,1);assert.equal(clicks,0);
+ }
+});
+test("11G4T fresh folder modal is bound to exact input and confirm, preexisting modal blocks",async()=>{
+ const {controlCreation}=require("../extension/npc-journal-create.js");
+ const old={doc:global.document,style:global.getComputedStyle,key:global.__peruziniNpcCreate11D};
+ const make=(tag,txt="",attrs={})=>({tagName:tag,textContent:txt,children:[],isConnected:true,disabled:false,visible:true,attrs,classList:{contains:k=>(attrs.class||"").split(" ").includes(k)},getAttribute:k=>attrs[k]??null,getClientRects(){return this.visible?[{}]:[]},getBoundingClientRect:()=>({left:0,right:100,top:0,bottom:40}),closest(q){return q.startsWith(".swal2-popup")?this.parentElement:null},scrollIntoView(){},contains(n){return n===this||this.children.some(c=>c.contains(n))},click(){throw Error("synthetic click forbidden")}});
+ const root=make("OL"),parent=make("LI","",{"data-globalfolderid":"root",class:"dd-folder"}),head=make("DIV","Peruzini NPC",{class:"dd-content"}),list=make("OL","",{class:"dd-list"}),popup=make("DIV","",{class:"swal2-popup swal2-modal",role:"dialog"}),input=make("INPUT"),confirm=make("BUTTON");
+ const link=(p,...children)=>{p.children=children;for(const c of children)c.parentElement=p};link(root,parent);link(parent,head,list);link(popup,input,confirm);
+ root.querySelectorAll=q=>q==="li.dd-folder[data-globalfolderid]"?[parent]:[];parent.querySelectorAll=()=>[];
+ popup.querySelectorAll=q=>q==='input.swal2-input[type="text"]'?[input]:q==="button.swal2-confirm"?[confirm]:[];
+ input.value="";input.focus=()=>{global.document.activeElement=input};input.select=()=>{input.selectionStart=0;input.selectionEnd=input.value.length};
+ global.document={querySelectorAll:q=>q==="#journalfolderroot"?[root]:q.includes("swal2-popup")||q==='[role="dialog"],.ui-dialog,dialog'?[popup]:[],elementFromPoint:()=>popup.visible?confirm:head};
+ global.getComputedStyle=e=>({visibility:"visible",display:e.visible?"block":"none"});
+ const a={nonce:"fixture",rootId:"root",parentFolderId:"root",kind:"folder",name:"Test",deadline:Date.now()+30000};
+ try{delete global.__peruziniNpcCreate11D;assert.equal((await controlCreation(a,"menu")).reason,"ui_busy");
+ popup.visible=false;assert.equal((await controlCreation(a,"menu")).state,"menu_pointer");const marker=global.__peruziniNpcCreate11D;marker.chosen=true;marker.selection={kind:"folder"};popup.visible=true;
+ assert.equal((await controlCreation(a,"name")).state,"swal_name_ready");assert.equal((await controlCreation(a,"swal_name_pointer")).reason,"folder_name_unverified");
+ input.value="Test";assert.deepEqual(await controlCreation(a,"swal_name_pointer"),{state:"swal_name_pointer",x:50,y:20});assert.deepEqual(await controlCreation(a,"swal_name_commit"),{state:"swal_name_pointer",x:50,y:20});assert.equal((await controlCreation(a,"swal_name_commit")).reason,"folder_dialog_unverified");
+ }finally{global.document=old.doc;global.getComputedStyle=old.style;if(old.key===undefined)delete global.__peruziniNpcCreate11D;else global.__peruziniNpcCreate11D=old.key}
+});
