@@ -304,9 +304,10 @@ function chooseNpcMode(expected,diagnostic=false,phase=null){
    if(!enabled||!hitOk||!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>=window.innerWidth||y>=window.innerHeight)return stop("mancer_pointer_unverified");
    // No synthetic fallback for this observed launcher. Bind the exact nodes for one CDP dispatch.
    const key="__peruziniMancerMode11G5A11",prior=globalThis[key];
-   if(phase==="pointer"){
-    globalThis[key]={p,b,form,r,x,y,hit,characterId:expected.characterId};
-    return {state:"mancer_pointer",x,y,width:window.innerWidth,height:window.innerHeight};
+   if(phase==="pointer"||phase==="sample"){
+    const stable=!!prior&&prior.p===p&&prior.b===b&&prior.form===form&&prior.r===r&&prior.hit===hit&&prior.x===x&&prior.y===y&&prior.characterId===expected.characterId&&prior.width===window.innerWidth&&prior.height===window.innerHeight;
+    globalThis[key]={p,b,form,r,x,y,hit,characterId:expected.characterId,width:window.innerWidth,height:window.innerHeight};
+    return {state:"mancer_pointer",x,y,width:window.innerWidth,height:window.innerHeight,...(phase==="sample"?{stable}:{})};
    }
    if(phase==="commit"){
     if(!prior||prior.p!==p||prior.b!==b||prior.form!==form||prior.r!==r||prior.hit!==hit||prior.x!==x||prior.y!==y||prior.characterId!==expected.characterId)return stop("mancer_pointer_changed");
@@ -643,17 +644,46 @@ function nativeAdapter({chromeApi,reader,identity,observeNaming=null,journalCont
      await chromeApi.windows.update(ctx.windowId,{focused:true});
     }
     let reason=await current();if(reason)return blocked(reason);
-    stage="mode_pointer_failed";
-    const p=await inject(ctx,chooseNpcMode,[i,false,"pointer"],i.frameId);
-    if(p?.state==="mancer_absent"){
-     // An initialized PC can use the previously verified regular mode control.
-     if(!await guard()||!await sameIdentity()||await current())return blocked("mode_pc_scope_changed");
-     return await inject(ctx,chooseNpcMode,[i],i.frameId)===true?true:blocked("mode_pc_control_unverified");
+    // Startup may expose the default PC markers before the launcher is interactable.
+    // Poll only read/bind preflight, never dispatch during settling; exact identity and scope on every sample.
+    let p=null,point=null,previous=null,stable=0,absent=0,seenLauncher=false,lastReason="mode_pointer_unavailable";
+    const transientPointer=new Set(["mancer_pointer_unverified","mancer_choices_unverified","mancer_question_unverified"]);
+    const transientMapping=new Set(["mode_top_hit_mismatch","mode_viewport_mismatch","mode_frame_scaled"]);
+    for(let n=0;n<16;n++){
+     stage="mode_settle_scope";if(!await guard())return blocked(stage);
+     if(!await sameIdentity())return blocked("mode_settle_identity");
+     reason=await current();if(reason)return blocked(reason);
+     stage="mode_pointer_failed";
+     const sample=await inject(ctx,chooseNpcMode,[i,false,"sample"],i.frameId);
+     if(sample?.state==="mancer_absent"){
+      previous=null;stable=0;absent++;lastReason="mode_launcher_absent";
+      // Only after the full observation window may a genuinely initialized PC use the existing control.
+      if(n===15&&!seenLauncher&&absent===16){
+       if(!await guard()||!await sameIdentity()||await current())return blocked("mode_pc_scope_changed");
+       return await inject(ctx,chooseNpcMode,[i],i.frameId)===true?true:blocked("mode_pc_control_unverified");
+      }
+     }else if(sample?.state==="mancer_pointer"){
+      seenLauncher=true;absent=0;
+      if(i.frameId===0)return blocked("mode_frame_not_child");
+      stage="mode_frame_mapping_failed";
+      const mapped=await inject(ctx,modeFramePointer,[i,sample,true]);
+      if(mapped?.state==="ready"){
+       const same=!!previous&&sample.stable===true&&["x","y","width","height"].every(k=>sample[k]===previous.sample[k])&&mapped.x===previous.mapped.x&&mapped.y===previous.mapped.y;
+       stable=same?stable+1:1;
+       previous={sample,mapped};lastReason="mode_pointer_not_stable";
+       if(stable>=3){p=sample;point=mapped;break}
+      }else{
+       lastReason=mapped?.reason??"mode_frame_mapping_failed";
+       if(!transientMapping.has(lastReason))return blocked(lastReason);
+       previous=null;stable=0;
+      }
+     }else{
+      seenLauncher=true;absent=0;previous=null;stable=0;lastReason=sample?.reason??"mode_pointer_unavailable";
+      if(!transientPointer.has(lastReason))return blocked(lastReason);
+     }
+     if(n<15){if(Date.now()+250>=deadline)return blocked("mode_settle_deadline");await sleep(250)}
     }
-    if(p?.state!=="mancer_pointer")return blocked(p?.reason??"mode_pointer_unavailable");
-    if(i.frameId===0)return blocked("mode_frame_not_child");
-    stage="mode_frame_mapping_failed";
-    const point=await inject(ctx,modeFramePointer,[i,p,true]);if(point?.state!=="ready")return blocked(point?.reason??"mode_frame_mapping_failed");
+    if(!p||!point)return blocked("mode_settle_timeout_"+lastReason);
     stage="mode_attach_failed";await chromeApi.debugger.attach(target,"1.3");attached=true;
     stage="mode_scope_after_attach";if(!await guard())return blocked(stage);
     if(!await sameIdentity())return blocked("mode_identity_after_attach");

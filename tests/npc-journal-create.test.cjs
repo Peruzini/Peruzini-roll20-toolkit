@@ -303,10 +303,31 @@ test("11G5A11 mode adapter sends one native press/release and refuses changed po
  for(const why of ["ok","pointer","scope"]){
  let guards=0,events=[],attach=0;
  const reader={scan:async()=>({resolved:{identity:i}})},identity={targetMatches:()=>true};
- const api={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async o=>[{frameId:o.target.frameIds[0],result:o.func===chooseNpcMode?{state:"mancer_pointer",x:why==="pointer"&&o.args[2]==="commit"?141:140,y:70,width:800,height:600}:o.func===modeFramePointer?{state:"ready",x:170,y:110}:null}]},debugger:{attach:async()=>attach++,detach:async()=>{},sendCommand:async(_t,m,p)=>{assert.equal(m,"Input.dispatchMouseEvent");assert.equal(p.x,170);assert.equal(p.y,110);events.push(p.type)}}};
- const r=await nativeAdapter({chromeApi:api,reader,identity}).mode(ctx,i,async()=>++guards<2||why!=="scope",Date.now()+30000);
+ const api={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async o=>[{frameId:o.target.frameIds[0],result:o.func===chooseNpcMode?{state:"mancer_pointer",x:why==="pointer"&&o.args[2]==="commit"?141:140,y:70,width:800,height:600,stable:true}:o.func===modeFramePointer?{state:"ready",x:170,y:110}:null}]},debugger:{attach:async()=>attach++,detach:async()=>{},sendCommand:async(_t,m,p)=>{assert.equal(m,"Input.dispatchMouseEvent");assert.equal(p.x,170);assert.equal(p.y,110);events.push(p.type)}}};
+ const r=await nativeAdapter({chromeApi:api,reader,identity,sleep:async()=>{}}).mode(ctx,i,async()=>{guards++;return !attach||why!=="scope"},Date.now()+30000);
  assert.equal(why==="ok"?r:r.reason,why==="ok"?true:why==="pointer"?"mode_pointer_changed":"mode_scope_after_attach");assert.equal(attach,1);assert.deepEqual(events,why==="ok"?["mousePressed","mouseReleased"]:[]);
  }
 });
 
 test("11G5A13 passive frame mapping identifies viewport mismatch separately from scaling and hit",()=>{const {modeFramePointer}=require("../extension/npc-journal-create.js"),old={document:global.document,style:global.getComputedStyle};const vis={isConnected:true,getClientRects:()=>[{}]},d={...vis,getAttribute:k=>k==="data-characterid"?"new":null,querySelectorAll:q=>q==="iframe"?[f]:[]};const f={...vis,getAttribute:()=> "frame",closest:()=>d,getBoundingClientRect:()=>({left:30,top:40,width:800,height:600}),offsetWidth:800,offsetHeight:600,clientWidth:800,clientHeight:600,clientLeft:0,clientTop:0};global.document={querySelectorAll:()=>[d],elementFromPoint:()=>f};global.getComputedStyle=()=>({visibility:"visible",display:"block"});try{const i={characterId:"new",frameName:"frame"};assert.equal(modeFramePointer(i,{x:140,y:70,width:785,height:600},true).reason,"mode_viewport_mismatch");assert.equal(modeFramePointer(i,{x:140,y:70,width:800,height:600},true).state,"ready")}finally{global.document=old.document;global.getComputedStyle=old.style}});
+
+test("11G5A15 settling tolerates delayed UI, requires three consecutive exact samples, and never replays input",async()=>{
+ const {nativeAdapter,chooseNpcMode,modeFramePointer}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"},i={characterId:"new",characterName:"Final",frameName:"frame",frameId:4,sheetMode:"pc"};
+ for(const scenario of ["late","unstable","obstruction","scope","hard","uncertain"]){
+  let samples=0,waits=0,attaches=0,events=[];
+  const api={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async o=>{
+   let result;
+   if(o.func===chooseNpcMode){
+    if(o.args[2]==="sample"){
+     samples++;
+     result=scenario==="hard"?{state:"blocked",reason:"mancer_form_unverified"}:scenario==="late"&&samples<3?{state:"blocked",reason:"mancer_pointer_unverified"}:{state:"mancer_pointer",x:140,y:70,width:800,height:600,stable:scenario!=="unstable"&&samples!==4};
+    }else result={state:"mancer_pointer",x:140,y:70,width:800,height:600};
+   }else if(o.func===modeFramePointer)result=scenario==="obstruction"?{state:"blocked",reason:"mode_top_hit_mismatch"}:{state:"ready",x:170,y:110};
+   return [{frameId:o.target.frameIds[0],result}];
+  }},debugger:{attach:async()=>attaches++,detach:async()=>{},sendCommand:async(_t,m,p)=>{events.push(p.type);if(scenario==="uncertain")throw Error("uncertain")}}};
+  const r=await nativeAdapter({chromeApi:api,reader:{scan:async()=>({resolved:{identity:i}})},identity:{targetMatches:()=>true},sleep:async ms=>{assert.equal(ms,250);waits++}}).mode(ctx,i,async()=>scenario!=="scope"||samples<2,Date.now()+30000);
+  if(scenario==="late"){assert.equal(r,true);assert.equal(samples,6);assert.equal(waits,5);assert.equal(attaches,1);assert.deepEqual(events,["mousePressed","mouseReleased"])}
+  else if(scenario==="uncertain"){assert.equal(r.reason,"mode_press_uncertain");assert.equal(attaches,1);assert.deepEqual(events,["mousePressed"])}
+  else {assert.equal(r.reason,scenario==="hard"?"mancer_form_unverified":scenario==="scope"?"mode_settle_scope":scenario==="obstruction"?"mode_settle_timeout_mode_top_hit_mismatch":"mode_settle_timeout_mode_pointer_not_stable");assert.equal(attaches,0);assert.deepEqual(events,[])}
+ }
+});
