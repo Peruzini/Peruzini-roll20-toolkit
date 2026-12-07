@@ -275,6 +275,17 @@ function chooseNpcMode(expected){
   if(ids.length?!ids.every(x=>x===expected.characterId):!expected.frameName||window.name!==expected.frameName)return false;
   const names=[...new Set(Array.from(r.querySelectorAll('[name="attr_character_name"]')).map(e=>String(e.value??"").trim()).filter(Boolean))];
   if(names.length!==1||names[0]!==expected.characterName)return false;
+  // Initial Classic sheet launcher: observed exact label, within the verified sheet only.
+  // Never fall back to another control when a visible launcher is ambiguous or obstructed.
+  const launcher=Array.from(r.querySelectorAll("button")).filter(e=>visible(e)&&String(e.textContent??"").trim().replace(/\s+/g," ").toLowerCase()==="create an npc");
+  if(launcher.length){
+   if(launcher.length!==1)return false;const b=launcher[0];
+   if(b.disabled||b.getAttribute("aria-disabled")==="true"||b.closest("[inert]")||b.closest(".charsheet")!==r)return false;
+   b.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+   const rect=b.getBoundingClientRect(),hit=document.elementFromPoint((rect.left+rect.right)/2,(rect.top+rect.bottom)/2);
+   if(hit!==b&&!b.contains(hit))return false;
+   b.click();return true;
+  }
   const toggles=Array.from(r.querySelectorAll('input[name="attr_npc"]')).filter(e=>visible(e)&&!e.disabled&&!e.readOnly&&!e.closest("[inert]")&&(e.type==="checkbox"&&!e.checked&&e.value==="1"||e.type==="radio"&&e.value==="1"&&!e.checked));
   if(toggles.length!==1)return false;const t=toggles[0];t.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});const b=t.getBoundingClientRect(),hit=document.elementFromPoint((b.left+b.right)/2,(b.top+b.bottom)/2);if(hit!==t)return false;t.click();return true;
  }catch{return false}
@@ -425,7 +436,18 @@ function nativeAdapter({chromeApi,reader,identity,observeNaming=null,journalCont
     const blocked=reason=>({state:"blocked",reason});
     const current=async()=>{const t=await chromeApi.tabs.get(ctx.tabId);return t.active&&t.windowId===ctx.windowId&&t.url===ctx.url&&Date.now()<a.deadline&&await chromeApi.permissions.contains({permissions:["debugger"]})&&(await chromeApi.windows.get(ctx.windowId)).focused};
     try{
-     if(!await current()||!await beforeInput())return blocked("name_context_changed");
+     // Check authorization before focusing only the exact, already active editor.
+     const sameTab=async()=>{const t=await chromeApi.tabs.get(ctx.tabId);return t.active&&t.windowId===ctx.windowId&&t.url===ctx.url&&Date.now()<a.deadline};
+     if(!await sameTab())return blocked("name_tab_changed");
+     if(!await chromeApi.permissions.contains({permissions:["debugger"]}))return blocked("name_debugger_permission_missing");
+     if(!await beforeInput())return blocked("name_scope_changed");
+     if(!(await chromeApi.windows.get(ctx.windowId)).focused){
+      if(!await sameTab())return blocked("name_tab_changed");
+      await chromeApi.windows.update(ctx.windowId,{focused:true});
+      if(!(await chromeApi.windows.get(ctx.windowId)).focused)return blocked("name_window_not_focused");
+      if(!await beforeInput())return blocked("name_scope_changed");
+     }
+     if(!await current())return blocked("name_context_changed");
      const bound=await inject(ctx,controlCreation,[a,"name"]);
      if(bound?.state!=="npc_name_bound")return bound??blocked("name_control_unverified");
      await chromeApi.debugger.attach(target,"1.3");attached=true;

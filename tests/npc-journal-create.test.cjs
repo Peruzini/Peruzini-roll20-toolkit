@@ -233,3 +233,26 @@ test("11G5A5 real character name CSS class, exact old value and save button are 
  assert.deepEqual(await controlCreation(a,"npc_name_pointer"),{state:"npc_name_pointer",x:50,y:20});assert.deepEqual(await controlCreation(a,"npc_name_commit"),{state:"npc_name_pointer",x:50,y:20});assert.equal((await controlCreation(a,"npc_name_commit")).reason,"name_already_attempted");assert.equal(other.value,"Untouched");
  }finally{global.document=old.doc;global.getComputedStyle=old.style;if(old.key===undefined)delete global.__peruziniNpcCreate11D;else global.__peruziniNpcCreate11D=old.key}
 });
+
+test("11G5A7 naming refocuses only the authorized active window, refuses failed focus and revoked scope",async()=>{
+ const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"};
+ for(const why of ["ok","inactive","permission","focus","revoked"]){
+  let focused=false,focus=0,scope=0,injects=0,sent=0;
+  const api={tabs:{get:async()=>({...ctx,active:why!=="inactive"})},windows:{get:async()=>({focused}),update:async(id,p)=>{assert.equal(id,2);assert.deepEqual(p,{focused:true});focus++;focused=why!=="focus"}},permissions:{contains:async()=>why!=="permission"},scripting:{executeScript:async o=>{injects++;assert.equal(focused,true);return [{frameId:0,result:{state:"blocked",reason:"name_control_unverified"}}]}},debugger:{attach:async()=>{throw Error("must not attach")},sendCommand:async()=>{sent++}}};
+  const r=await nativeAdapter({chromeApi:api}).control(ctx,{kind:"npc",newId:"new",name:"Final",observedName:"Placeholder",deadline:Date.now()+30000},"name",async()=>++scope<2||why!=="revoked");
+  assert.equal(r.reason,{ok:"name_control_unverified",inactive:"name_tab_changed",permission:"name_debugger_permission_missing",focus:"name_window_not_focused",revoked:"name_scope_changed"}[why]);assert.equal(focus,["ok","focus","revoked"].includes(why)?1:0);assert.equal(injects,why==="ok"?1:0);assert.equal(sent,0);
+ }
+});
+test("11G5A7 initial NPC launcher is scoped to exact sheet and refuses ambiguous or obstructed buttons",()=>{
+ const {chooseNpcMode}=require("../extension/npc-journal-create.js"),old={document:global.document,style:global.getComputedStyle};
+ for(const why of ["ok","duplicate","foreign","blocked","disabled","wrongName","unrelated"]){
+  let clicks=0;
+  const visible={isConnected:true,getClientRects:()=>[{}]};
+  const root={...visible,closest:()=>null,getAttribute:k=>k==="data-characterid"?(why==="foreign"?"other":"new"):null,querySelectorAll:q=>q==="button"?(why==="duplicate"?[button,button2]:[button,other]):q==='[name="attr_character_name"]'?[{value:why==="wrongName"?"Wrong":"Final"}]:[]};
+  const button={...visible,textContent:"Create an NPC",disabled:why==="disabled",getAttribute:()=>null,closest:q=>q===".charsheet"?(why==="unrelated"?{}:root):null,scrollIntoView(){},getBoundingClientRect:()=>({left:0,right:100,top:0,bottom:40}),contains:()=>false,click(){clicks++}};
+  const button2={...button},other={...button,textContent:"Use the Charactermancer"};
+  global.document={querySelectorAll:q=>q===".charsheet"?[root]:[],elementFromPoint:()=>why==="blocked"?other:button};
+  global.getComputedStyle=()=>({visibility:"visible",display:"block"});
+  try{assert.equal(chooseNpcMode({characterId:"new",characterName:"Final"}),why==="ok");assert.equal(clicks,why==="ok"?1:0)}finally{global.document=old.document;global.getComputedStyle=old.style}
+ }
+});
