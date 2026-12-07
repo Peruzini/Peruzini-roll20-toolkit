@@ -74,3 +74,18 @@ test("11G4I separates controller legacy batch, durable NPC recovery, expired com
  const spec={parentFolderId:"mission-a"};assert.equal(await policy.prepareCreation(spec,2000),null);assert.equal(policy.scopeReason(),"grant_missing");
  await policy.approve();f.setInactive();assert.equal(await policy.prepareCreation(spec,2000),null);assert.equal(policy.scopeReason(),"editor_tab_inactive");
 });
+
+test("11G4K prepared creation can reconcile after restart, but input_possible and legacy never auto-clear",async()=>{
+ const f=fixture(),p=f.make(),spec={kind:"folder",parentFolderId:"mission-a",name:"Test"},target={campaignId,characterId:"npc-journal-create"};
+ await p.approve();let s=await p.prepareCreation(spec,2000);assert.equal(await p.beginCreation(s,"prepared",target),true);assert.equal((await p.flight()).phase,"prepared");
+ assert.equal(await f.make().reconcilePrepared(),true);assert.equal(await p.flight(),null);
+ s=await p.prepareCreation(spec,2000);await p.beginCreation(s,"input",target);assert.equal(await p.markCreationInput(s,"wrong"),false);assert.equal(await p.markCreationInput(s,"input"),true);assert.equal((await p.flight()).phase,"input_possible");assert.equal(await f.make().reconcilePrepared(),false);assert.equal(await p.clearFlight("wrong"),false);assert.ok(await p.flight());
+ await p.clearFlight("input");f.local[FLIGHT]={kind:"journal_creation",requestId:"legacy",rootId:"root-a",target};assert.equal(await p.reconcilePrepared(),false);assert.ok(await p.flight());
+});
+test("11G4K recovery reports verified idle only after lock disappears",async()=>{
+ const f=fixture(),p=f.make(),ctl=createController({chromeApi:f.chromeApi,enabled:async()=>true,writer:{clear:async()=>{}},manualExecute:async()=>{},folderPolicy:p,clock:f.now});
+ await p.approve();const s=await p.prepareCreation({parentFolderId:"mission-a"},2000);await p.beginCreation(s,"old",{campaignId,characterId:"npc-journal-create"});
+ assert.equal((await ctl.status()).recovery.requestId,"old");const remove=f.chromeApi.storage.local.remove;f.chromeApi.storage.local.remove=async()=>{};
+ assert.equal((await ctl.recover()).reason,"recovery_clear_unconfirmed");assert.equal((await ctl.status()).state,"journal_recovery_required");
+ f.chromeApi.storage.local.remove=remove;assert.deepEqual(await ctl.recover(),{state:"journal_idle",recoveryVerified:true});assert.equal((await ctl.status()).state,"journal_idle");
+});

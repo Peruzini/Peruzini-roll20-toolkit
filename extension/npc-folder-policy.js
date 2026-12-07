@@ -129,7 +129,7 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  const verify=async(g,t)=>{if(!await current(g))return false;const fresh=await resolve(t,g.expiresAt);return !!fresh&&JSON.stringify(fresh)===JSON.stringify(g)&&await current(g)};
  const flight=async()=>(await store.get(FLIGHT))[FLIGHT]??null;
  const begin=async(g,requestId,target)=>{if(await flight()||!await verify(g,target))return false;await store.set({[FLIGHT]:{grantId:g.grantId,requestId,target,rootId:g.parentFolderId}});return true};
- const clearFlight=async()=>store.remove(FLIGHT);
+ const clearFlight=async expected=>{const f=await flight();if(expected&&f?.requestId!==expected)return !f;await store.remove(FLIGHT);return !await flight()};
  const recoveryScope=async f=>{const s=await scan();return !!s&&s.p.rootId===f?.rootId&&s.p.campaignId===f?.target?.campaignId};
  const pageDigest=async d=>{const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical(d))))),b=>b.toString(16).padStart(2,"0")).join("")};
  const page=async(query,deadline,expand=true)=>{
@@ -163,7 +163,18 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
   return {grant:g,rootId:g.rootId,parentFolderId:q.parentFolderId,context:s.context,deadline,preview:s.p};
  };
  const creationSnapshot=async a=>{if(clock()>=a.deadline)return scopeFail("deadline_expired");if(!same(a.grant,await get()))return scopeFail("grant_changed");const s=await scan();if(!s)return null;if(s.p.rootId!==a.rootId)return scopeFail("root_changed");if(JSON.stringify(s.context)!==JSON.stringify(a.context))return scopeFail("editor_context_changed");if(!s.p.folders.some(f=>f.folderId===a.parentFolderId))return scopeFail("parent_outside_scope");if(s.p.collapsed.includes(a.parentFolderId))return scopeFail("parent_collapsed");if(!same(a.grant,await get()))return scopeFail("grant_changed");return s.p};
- const beginCreation=async(a,requestId,target)=>{if(await flight()){scopeFail("npc_recovery_pending");return false;}if(!await creationSnapshot(a))return false;await store.set({[FLIGHT]:{grantId:a.grant.grantId,requestId,target,rootId:a.rootId,kind:"journal_creation"}});return true};
+ const beginCreation=async(a,requestId,target)=>{if(await flight()){scopeFail("npc_recovery_pending");return false;}if(!await creationSnapshot(a))return false;await store.set({[FLIGHT]:{grantId:a.grant.grantId,requestId,target,rootId:a.rootId,kind:"journal_creation",phase:"prepared",context:a.context}});return (await flight())?.requestId===requestId};
+ // Checkpoint before the first native dispatch. A restart after this point
+ // is ambiguous even if no response from Chrome was received.
+ const markCreationInput=async(a,requestId)=>{const f=await flight();if(f?.kind!=="journal_creation"||f.requestId!==requestId||f.phase!=="prepared"||!same(a.grant,await get())||clock()>=a.deadline||!await access())return false;await store.set({[FLIGHT]:{...f,phase:"input_possible"}});const live=await flight();return live?.requestId===requestId&&live.phase==="input_possible"};
+ const reconcilePrepared=async()=>{const f=await flight();if(f?.kind!=="journal_creation"||f.phase!=="prepared"||!f.context)return false;
+  const g=await get();if(!g||g.grantId!==f.grantId||g.rootId!==f.rootId)return false;
+  const s=await scan();if(!s||s.p.rootId!==f.rootId||s.p.campaignId!==f.target?.campaignId||JSON.stringify(s.context)!==JSON.stringify(f.context))return false;
+  const r=await chromeApi.scripting.executeScript({target:{tabId:s.context.tabId,frameIds:[0]},func:nonce=>{const m=globalThis.__peruziniNpcCreate11D;if(m&&m.nonce!==nonce)return false;if(m)delete globalThis.__peruziniNpcCreate11D;return true},args:[f.requestId]});
+  if(r.length!==1||r[0].frameId!==0||r[0].result!==true||!same(g,await get()))return false;
+  const live=await flight();if(live?.requestId!==f.requestId||live.phase!=="prepared")return false;
+  return clearFlight(f.requestId);
+ };
  const groupFlight=async()=>(await store.get(GROUP))[GROUP]??null;
  const prepareGroup=async(requestId,deadline)=>{
   if(await flight()||await groupFlight()||clock()>=deadline)return null;const g=await get();if(!g)return null;
@@ -180,7 +191,7 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  const diagnosticContext=async()=>{const g=await get();if(!g)return null;const s=await scan();return s&&s.p.rootId===g.rootId&&same(g,await get())?{grant:g,rootId:g.rootId,context:s.context}:null};
  const diagnosticCurrent=async a=>!!a&&same(a.grant,await get())&&await access();
  const status=async()=>{const g=await get();return {state:g?"npc_folder_approved":"npc_folder_idle",folderName:FOLDER,...(g?{campaignId:g.campaignId,rootId:g.rootId,approvedAt:g.approvedAt}:{})}};
- return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation,groupFlight,prepareGroup,groupCurrent,beginGroup,checkpointGroup,clearGroup,diagnosticContext,diagnosticCurrent,scopeReason};
+ return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation,groupFlight,prepareGroup,groupCurrent,beginGroup,checkpointGroup,clearGroup,diagnosticContext,diagnosticCurrent,scopeReason,markCreationInput,reconcilePrepared};
 }
 function validQuery(q){return !!q&&Object.keys(q).length===3&&Number.isSafeInteger(q.offset)&&q.offset>=0&&q.offset<=2000&&Number.isSafeInteger(q.limit)&&q.limit>=1&&q.limit<=100&&(q.snapshot===null||typeof q.snapshot==="string"&&/^[a-f0-9]{64}$/.test(q.snapshot));}
 const api={inspectRoot,validPreview,validGrant,validQuery,createPolicy,KEY,FLIGHT,GROUP};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcFolderPolicy=api;

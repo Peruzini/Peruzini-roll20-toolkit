@@ -169,7 +169,7 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    // mouse dispatch may leave a contextual menu open even without creation.
    await guard();
    attempted=true;
-   const menu=await adapter.control(session.context,{...arg,newId:null},"menu");
+   const menu=await adapter.control(session.context,{...arg,newId:null},"menu",()=>policy.markCreationInput?policy.markCreationInput(session,c.requestId):true);
    if(menu?.state==="blocked"&&menu.preInput===true){
     // The adapter positively attests that no native mouse command was sent.
     // Release only this operation's marker; never clear an uncertain flight.
@@ -209,16 +209,16 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
     if(await adapter.dialog(session.context,newId)!=="none")throw Error("close_unconfirmed");
    }
    entry=await findNew();if(entry?.id!==newId||entry.name!==q.name)throw Error("new_entry_unconfirmed");
-   if(!await adapter.release(session.context,c.requestId))throw Error("release_unconfirmed");await policy.clearFlight();completed=true;
+   if(!await adapter.release(session.context,c.requestId))throw Error("release_unconfirmed");if(await policy.clearFlight(c.requestId)===false)throw Error("flight_clear_unconfirmed");completed=true;
    return result(c,{stage:"native_journal_creation_observed",kind:q.kind,parentFolderId:q.parentFolderId,entryId:newId,name:q.name,npcModeConfirmed:q.kind==="npc",persistenceConfirmed:false});
   }catch(e){const reason=/^[a-z_]{1,64}$/.test(e?.message??"")?e.message:"native_creation_uncertain";return error(c,(attempted?"npc_create_uncertain:":"npc_create_blocked:")+reason);}
-  finally{if(started&&!attempted&&!completed)await policy.clearFlight();}
+  finally{if(started&&!attempted&&!completed)await policy.clearFlight(c.requestId);}
  };
 }
 function nativeAdapter({chromeApi,reader,identity}){
  const inject=async(ctx,func,args,frameId=0)=>{const t=await chromeApi.tabs.get(ctx.tabId);if(!t.active||t.windowId!==ctx.windowId||t.url!==ctx.url)return null;const r=await chromeApi.scripting.executeScript({target:{tabId:ctx.tabId,frameIds:[frameId]},func,args});return r.length===1&&r[0].frameId===frameId?r[0].result:null};
  return {
-  control:async(ctx,a,s)=>{
+  control:async(ctx,a,s,beforeInput=async()=>true)=>{
    if(s!=="menu")return inject(ctx,controlCreation,[a,s]);
    const target={tabId:ctx.tabId};let attached=false,inputStarted=false;
    const blocked=reason=>({state:"blocked",reason,...(!inputStarted?{preInput:true}:{})});
@@ -244,6 +244,7 @@ function nativeAdapter({chromeApi,reader,identity}){
     if(again?.state!=="menu_pointer"||again.x!==p.x||again.y!==p.y||!Number.isFinite(p.x)||!Number.isFinite(p.y))return blocked("parent_pointer_changed");
     // Once dispatch begins, a failed or interrupted CDP request may have
     // reached the page. Never assert preInput or replay after this point.
+    if(!await beforeInput())return blocked("input_checkpoint_failed");
     inputStarted=true;
     await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mousePressed",x:p.x,y:p.y,button:"right",buttons:2,clickCount:1});
     await chromeApi.debugger.sendCommand(target,"Input.dispatchMouseEvent",{type:"mouseReleased",x:p.x,y:p.y,button:"right",buttons:0,clickCount:1});
@@ -255,7 +256,7 @@ function nativeAdapter({chromeApi,reader,identity}){
   dialog:(ctx,id)=>inject(ctx,id=>{const ds=Array.from(document.querySelectorAll(".ui-dialog")).filter(d=>d.getClientRects().length&&getComputedStyle(d).visibility==="visible"&&getComputedStyle(d).display!=="none");if(!ds.length)return "none";if(ds.length!==1)return "foreign";const d=ds[0],ids=[d,...Array.from(d.querySelectorAll("[data-characterid],[data-character-id]")).filter(e=>e.closest(".ui-dialog")===d)].flatMap(e=>[e.getAttribute("data-characterid"),e.getAttribute("data-character-id")]).filter(Boolean);return ids.length&&ids.every(x=>x===id)?"owned":"foreign"},[id]),
   identity:async(ctx,id,name)=>{const s=await reader.scan(ctx.tabId),i=s.resolved?.identity;return identity.targetMatches(s.resolved,{campaignId:"21274538",characterId:id})&&i.characterName===name?i:null},
   mode:(ctx,i)=>inject(ctx,chooseNpcMode,[i],i.frameId),
-  release:(ctx,nonce)=>inject(ctx,nonce=>{if(globalThis.__peruziniNpcCreate11D?.nonce===nonce)delete globalThis.__peruziniNpcCreate11D;return true},[nonce])
+  release:(ctx,nonce)=>inject(ctx,nonce=>{const m=globalThis.__peruziniNpcCreate11D;if(m&&m.nonce!==nonce)return false;if(m)delete globalThis.__peruziniNpcCreate11D;return true},[nonce])
  };
 }
 const api={validSpec,createCreator,nativeAdapter,controlCreation,chooseNpcMode};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcJournalCreate=api;

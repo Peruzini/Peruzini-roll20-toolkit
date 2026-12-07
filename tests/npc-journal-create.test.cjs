@@ -80,3 +80,9 @@ test("11G4G CDP press rejection is uncertain, never pre-input",async()=>{
  const chromeApi={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async()=>[{frameId:0,result:{state:"menu_pointer",x:40,y:50}}]},debugger:{attach:async()=>{},detach:async()=>{},sendCommand:async()=>{n++;throw Error("transport")}}};
  const r=await nativeAdapter({chromeApi}).control(ctx,{},"menu");assert.equal(n,1);assert.deepEqual(r,{state:"blocked",reason:"context_menu_input_failed"});
 });
+
+test("11G4K durable checkpoint refusal prevents even the first native click",async()=>{
+ const {nativeAdapter}=require("../extension/npc-journal-create.js"),ctx={tabId:1,windowId:2,url:"https://app.roll20.net/editor/"};let n=0;
+ const chromeApi={tabs:{get:async()=>({...ctx,active:true})},windows:{get:async()=>({focused:true})},permissions:{contains:async()=>true},scripting:{executeScript:async()=>[{frameId:0,result:{state:"menu_pointer",x:40,y:50}}]},debugger:{attach:async()=>{},detach:async()=>{},sendCommand:async()=>{n++}}};
+ const r=await nativeAdapter({chromeApi}).control(ctx,{},"menu",async()=>false);assert.equal(n,0);assert.deepEqual(r,{state:"blocked",reason:"input_checkpoint_failed",preInput:true});
+});
