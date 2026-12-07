@@ -47,6 +47,15 @@ async function controlCreation(a,stage){
   const handoutLabels=["add handout","adicionar handout","adicionar documento","adicionar folheto"];
   const menuItems=m=>Array.from(m.children).filter(e=>e.tagName==="UL").flatMap(u=>Array.from(u.children).filter(e=>e.tagName==="LI"&&enabled(e)));
   const key="__peruziniNpcCreate11D";
+  if(stage==="resume"){
+   if(a.kind!=="npc"||!a.newId||!a.observedName||dialogs.length||swals().length||menus().length||globalThis[key])return fail("resume_ui_busy");
+   const rows=all(parent,"[data-itemid]").filter(e=>e.closest("[data-globalfolderid]")===parent&&e.getAttribute("data-itemid")===a.newId&&e.classList.contains("character")&&!e.classList.contains("handout")&&visible(e));
+   const names=rows.length===1?all(rows[0],".name").filter(e=>e.closest("[data-itemid]")===rows[0]&&visible(e)):[];
+   if(names.length!==1||names[0].textContent.trim()!==a.observedName)return fail("resume_identity_unverified");
+   const headers=Array.from(parent.children).filter(e=>e.classList.contains("dd-content")&&enabled(e));if(headers.length!==1)return fail("resume_parent_unverified");
+   globalThis[key]={nonce:a.nonce,rootId:a.rootId,parentId:a.parentFolderId,path,kind:a.kind,name:a.name,parent,header:headers[0],chosen:true,recovery:true,recoveryId:a.newId,edited:false,named:false,sheet:false,rebinds:0};
+   return {state:"resume_bound"};
+  }
   if(stage==="menu"){
    if(dialogs.length||swals().length||menus().length||globalThis[key])return fail("ui_busy");
    const headers=Array.from(parent.children).filter(e=>e.classList.contains("dd-content")&&enabled(e));
@@ -77,12 +86,13 @@ async function controlCreation(a,stage){
   if(owned.nonce!==a.nonce||owned.rootId!==a.rootId||owned.parentId!==a.parentFolderId||owned.kind!==a.kind||owned.name!==a.name)return fail("ownership_mismatch");
   if(owned.path!==path)return fail("ownership_lineage_changed");
   if(owned.foreignContext)return fail("ownership_foreign_context");
+  if(owned.recovery&&(a.newId!==owned.recoveryId||["menu_pointer","choose","choose_pointer"].includes(stage)))return fail("resume_target_changed");
   if(owned.parent!==parent){
    // Rebind only when the old object is detached and the exact same stable
    // folder lineage is present. Before menu selection, require provenance
    // from the trusted right-click (unless it has not yet been sent).
    if(owned.parent.isConnected)return fail("ownership_parent_ambiguous");
-   if(stage!=="menu_pointer"&&!owned.trustedContext)return fail("ownership_context_unverified");
+   if(stage!=="menu_pointer"&&!owned.trustedContext&&!owned.recovery)return fail("ownership_context_unverified");
    const headers=Array.from(parent.children).filter(e=>e.classList.contains("dd-content")&&enabled(e));
    if(headers.length!==1)return fail("ownership_header_unverified");
    owned.parent=parent;owned.header=headers[0];owned.rebinds++;
@@ -238,16 +248,38 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
   try{
    session=await policy.prepareCreation(q,c.expiresAt);if(!session)return error(c,"npc_create_scope_blocked:"+(policy.scopeReason?.()??"policy_unavailable"));
    const before=session.preview,prior=allIds(before),matches=direct(before,q).filter(x=>norm(x.name)===norm(q.name));
-   if(matches.length)return error(c,matches.length===1?"npc_create_name_exists":"npc_create_name_ambiguous");
+   const partial=await policy.partial(),resuming=!!partial;
+   let existing=null;
+   if(resuming){
+    existing=await policy.resumePartial(session,q,partial);
+    if(!existing)return error(c,"npc_partial_unresolved");
+    if(matches.some(x=>x.id!==existing.id))return error(c,"npc_create_name_ambiguous");
+   }else if(matches.length)return error(c,matches.length===1?"npc_create_name_exists":"npc_create_name_ambiguous");
    if(!await policy.beginCreation(session,c.requestId,c.target))return error(c,"npc_create_scope_blocked:"+(policy.scopeReason?.()??"policy_unavailable"));started=true;
    const guard=async()=>{if(clock()>=c.expiresAt)throw Error("deadline");const p=await policy.creationSnapshot(session);if(!p)throw Error(policy.scopeReason?.()??"scope_changed");return p};
    arg={nonce:c.requestId,rootId:session.rootId,parentFolderId:q.parentFolderId,kind:q.kind,name:q.name,deadline:c.expiresAt};
-   const findNew=async()=>{const p=await guard(),found=direct(p,q).filter(x=>!prior.has(x.id));if(found.length>1)throw Error("multiple_new_entries");return found[0]??null};
+   const findNew=async()=>{const p=await guard(),entries=direct(p,q);
+    if(resuming){
+     const r=await policy.partial();
+     if(JSON.stringify(r)!==JSON.stringify(partial))throw Error("partial_checkpoint_changed");
+     const found=entries.filter(x=>x.id===existing.id&&[partial.observedName,q.name].includes(x.name));
+     if(found.length!==1||entries.some(x=>x.id!==existing.id&&norm(x.name)===norm(q.name)))throw Error("partial_identity_changed");
+     return found[0];
+    }
+    const found=entries.filter(x=>!prior.has(x.id));if(found.length>1)throw Error("multiple_new_entries");return found[0]??null};
    const assertNew=async id=>{const e=await findNew();if(!e||e.id!==id)throw Error("new_entry_changed");return e};
    const step=async(stage,newId=null)=>{lastStage=stage;if(newId)await assertNew(newId);else await guard();const r=await adapter.control(session.context,{...arg,newId},stage,(stage==="choose"||stage==="name")?async()=>{await guard();return true}:undefined);if(r?.state==="blocked"||!r)throw Error(r?.reason??"native_control_unverified");return r.state};
    // Hold the durable flight from the first native UI action. A partial
    // mouse dispatch may leave a contextual menu open even without creation.
    await guard();
+   let entry=null;
+   if(resuming){
+    lastStage="resume";
+    const bound=await adapter.control(session.context,{...arg,newId:existing.id,observedName:existing.name},"resume");
+    if(bound?.state!=="resume_bound"){if(!await adapter.release(session.context,c.requestId))throw Error("release_unconfirmed");throw Error(bound?.reason??"resume_unverified");}
+    if(!await policy.markCreationInput(session,c.requestId)){if(!await adapter.release(session.context,c.requestId))throw Error("release_unconfirmed");throw Error("input_checkpoint_failed");}
+    attempted=true;entry=await assertNew(existing.id);
+   }else{
    attempted=true;lastStage="menu";
    const menu=await adapter.control(session.context,{...arg,newId:null},"menu",()=>policy.markCreationInput?policy.markCreationInput(session,c.requestId):true);
    if(menu?.state==="blocked"&&menu.preInput===true){
@@ -258,13 +290,16 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
     throw Error(menu.reason??"native_control_unverified");
    }
    if(menu?.state!=="menu_requested")throw Error(menu?.reason??"context_menu_unverified");
+   if(q.kind==="npc"&&!await policy.beginPartial(session,c.requestId,q))throw Error("partial_intent_failed");
    if(await step("choose")!=="create_dispatched")throw Error("create_control_unverified");
    // Observe naming immediately, without extra clicks or journal traversal.
    await capture("after_choose");
-   lastStage="observe_new_entry";let entry=null;
+   lastStage="observe_new_entry";
    for(let n=0;n<8&&!entry;n++){entry=await findNew();if(!entry)await sleep(200);}
    if(q.kind==="folder"&&!entry){await step("name");for(let n=0;n<12&&!entry;n++){entry=await findNew();if(!entry)await sleep(200);}}
    if(!entry)throw Error("new_entry_unobserved");
+   if(q.kind==="npc"&&!await policy.checkpointPartial(session,c.requestId,q,entry))throw Error("partial_checkpoint_failed");
+   }
    const newId=entry.id;
    if(q.kind==="npc"){
     // Only the newly observed ID may be opened, renamed, or converted.
@@ -282,17 +317,17 @@ function createCreator({policy,adapter,clock=Date.now,sleep=ms=>new Promise(r=>s
    }
    if(entry?.id!==newId||entry.name!==q.name)throw Error("name_unconfirmed");
    if(q.kind==="npc"){
-    await assertNew(newId);let observed=await adapter.identity(session.context,newId,q.name);
+    lastStage="identity";await assertNew(newId);let observed=await adapter.identity(session.context,newId,q.name);
     if(!observed){await step("sheet",newId);for(let n=0;n<12&&!observed;n++){await guard();observed=await adapter.identity(session.context,newId,q.name);if(!observed)await sleep(200);}}
     if(!observed)throw Error("new_identity_unverified");
-    if(observed.sheetMode==="pc"){await assertNew(newId);const current=await adapter.identity(session.context,newId,q.name);if(!current||current.sheetMode!=="pc"||current.characterId!==newId||current.frameId!==observed.frameId||current.frameName!==observed.frameName)throw Error("new_identity_changed");if(!await adapter.mode(session.context,current))throw Error("npc_mode_control_unverified");for(let n=0;n<12;n++){await guard();observed=await adapter.identity(session.context,newId,q.name);if(observed?.sheetMode==="npc")break;await sleep(200);}}
+    if(observed.sheetMode==="pc"){lastStage="mode";await assertNew(newId);const current=await adapter.identity(session.context,newId,q.name);if(!current||current.sheetMode!=="pc"||current.characterId!==newId||current.frameId!==observed.frameId||current.frameName!==observed.frameName)throw Error("new_identity_changed");if(!await adapter.mode(session.context,current))throw Error("npc_mode_control_unverified");for(let n=0;n<12;n++){await guard();observed=await adapter.identity(session.context,newId,q.name);if(observed?.sheetMode==="npc")break;await sleep(200);}}
     if(observed?.sheetMode!=="npc")throw Error("npc_mode_unconfirmed");
     await step("close",newId);for(let n=0;n<12;n++){await guard();if(await adapter.dialog(session.context,newId)==="none")break;await sleep(200);}
     if(await adapter.dialog(session.context,newId)!=="none")throw Error("close_unconfirmed");
    }
    entry=await findNew();if(entry?.id!==newId||entry.name!==q.name)throw Error("new_entry_unconfirmed");
-   if(!await adapter.release(session.context,c.requestId))throw Error("release_unconfirmed");if(await policy.clearFlight(c.requestId)===false)throw Error("flight_clear_unconfirmed");completed=true;
-   return result(c,{stage:"native_journal_creation_observed",kind:q.kind,parentFolderId:q.parentFolderId,entryId:newId,name:q.name,npcModeConfirmed:q.kind==="npc",persistenceConfirmed:false});
+   if(!await adapter.release(session.context,c.requestId))throw Error("release_unconfirmed");if(q.kind==="npc"&&!await policy.finishPartial(session,q,newId))throw Error("partial_clear_unconfirmed");if(await policy.clearFlight(c.requestId)===false)throw Error("flight_clear_unconfirmed");completed=true;
+   return result(c,{stage:resuming?"native_journal_recovery_observed":"native_journal_creation_observed",kind:q.kind,parentFolderId:q.parentFolderId,entryId:newId,name:q.name,npcModeConfirmed:q.kind==="npc",persistenceConfirmed:false});
   }catch(e){const reason=/^[a-z_]{1,64}$/.test(e?.message??"")?e.message:"native_creation_uncertain";if(attempted)evidenceSummary=await capture("failure",reason);return error(c,(attempted?"npc_create_uncertain:":"npc_create_blocked:")+reason+(evidenceSummary?":evidence_"+evidenceSummary:""));}
   finally{if(started&&!attempted&&!completed)await policy.clearFlight(c.requestId);}
  };

@@ -100,3 +100,15 @@ test("11G4P evidence survives worker restart only for matching uncertain creatio
  const r=await f.make().readCreationEvidence();assert.equal(r.requestId,"op");assert.deepEqual(Object.keys(r.evidence),["after_choose","failure"]);
  await p.revoke();assert.equal(await p.readCreationEvidence(),null);assert.ok(await p.flight());
 });
+
+test("11G4Z durable intent binds fresh ID, survives flight clear and resumes only same request",async()=>{
+ const f=fixture(),p=f.make();await p.approve();const q={kind:"npc",parentFolderId:"mission-a",name:"Final"},a=await p.prepareCreation(q,2000);
+ assert.equal(await p.beginCreation(a,"req",{campaignId,characterId:"npc-journal-create"}),true);assert.equal(await p.markCreationInput(a,"req"),true);assert.equal(await p.beginPartial(a,"req",q),true);
+ assert.equal(await p.checkpointPartial(a,"req",q,{id:"npc-a",name:"NPC A"}),false);
+ f.move([member,{characterId:"new",characterName:"Placeholder",folderId:"mission-a"}]);
+ assert.equal(await p.checkpointPartial(a,"req",q,{id:"new",name:"Placeholder"}),true);await p.clearFlight("req");
+ const next=f.make(),r=await next.partial(),b=await next.prepareCreation(q,2000);assert.deepEqual(await next.resumePartial(b,q,r),{id:"new",name:"Placeholder"});
+ assert.equal(await next.resumePartial(b,{...q,name:"Other"},r),null);assert.equal(await next.finishPartial(b,q,"new"),false);
+ f.move([member,{characterId:"new",characterName:"Final",folderId:"mission-a"}]);assert.equal(await next.finishPartial(b,q,"new"),true);assert.equal(await next.partial(),null);
+});
+test("11G4Z local legacy authorization checks exact scoped ID and prior name",async()=>{const f=fixture(),p=f.make();await p.approve();const q={parentFolderId:"mission-a",entryId:"npc-a",observedName:"NPC A",name:"Final"};for(const bad of [{...q,entryId:"pc-a"},{...q,observedName:"Wrong"},{...q,parentFolderId:"root-a"}])assert.equal((await p.approvePartial(bad)).state,"npc_partial_blocked");assert.equal((await p.approvePartial(q)).state,"npc_partial_approved");assert.equal((await p.partial()).entryId,"npc-a");assert.equal((await p.approvePartial({...q,name:"Other"})).state,"npc_partial_blocked");});

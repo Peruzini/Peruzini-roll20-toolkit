@@ -1,5 +1,5 @@
 (function(root){"use strict";
-const CAMPAIGN="21274538",FOLDER="Peruzini NPC",KEY="peruziniNpcFolderGrant11B",FLIGHT="peruziniNpcFolderFlight11B",GROUP="peruziniNpcGroupFlight11F";
+const CAMPAIGN="21274538",FOLDER="Peruzini NPC",KEY="peruziniNpcFolderGrant11B",FLIGHT="peruziniNpcFolderFlight11B",GROUP="peruziniNpcGroupFlight11F",PARTIAL="peruziniNpcPartialCreation11G4Z";
 const id=v=>typeof v==="string"&&/^[-A-Za-z0-9_]{1,128}$/.test(v);
 function inspectRoot(action=null){
  const fail=reason=>({state:"folder_blocked",reason});
@@ -156,6 +156,50 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
   const digest=await pageDigest(d);
   return digest===receipt.digest&&same(receipt.grant,await get())&&clock()<receipt.expiresAt&&await access();
  };
+ // A single durable incomplete NPC intent. Never overwrite it with another
+ // creation. The normal recovery lock can be cleared without losing this ID.
+ const partial=async()=>(await store.get(PARTIAL))[PARTIAL]??null;
+ const safeName=v=>typeof v==="string"&&v.length>=1&&v.length<=160&&v.trim()===v&&!/[\u0000-\u001f]/.test(v);
+ const samePartial=(r,a,q)=>r?.grantId===a.grant.grantId&&r.rootId===a.rootId&&r.parentFolderId===q.parentFolderId&&r.name===q.name&&q.kind==="npc";
+ const savePartial=async r=>{await store.set({[PARTIAL]:r});return JSON.stringify(await partial())===JSON.stringify(r)};
+ const beginPartial=async(a,requestId,q)=>{
+  const f=await flight();if(await partial()||f?.requestId!==requestId||f.kind!=="journal_creation"||f.phase!=="input_possible"||q.kind!=="npc"||a.parentFolderId!==q.parentFolderId||!safeName(q.name)||!await creationSnapshot(a))return false;
+  return savePartial({grantId:a.grant.grantId,rootId:a.rootId,parentFolderId:q.parentFolderId,name:q.name,requestId,entryId:null,observedName:null});
+ };
+ const checkpointPartial=async(a,requestId,q,e)=>{
+  const f=await flight(),r=await partial();
+  if(!samePartial(r,a,q)||r.requestId!==requestId||r.entryId!==null||f?.requestId!==requestId||f.phase!=="input_possible"||!id(e?.id)||!safeName(e?.name))return false;
+  if(a.preview.members.some(m=>m.characterId===e.id)||a.preview.folders.some(m=>m.folderId===e.id))return false;
+  const s=await creationSnapshot(a);if(!s)return false;
+  const prior=new Set([...a.preview.members.map(m=>m.characterId),...a.preview.folders.map(m=>m.folderId)]);
+  const fresh=s.members.filter(m=>m.folderId===q.parentFolderId&&!prior.has(m.characterId));
+  if(fresh.length!==1||fresh[0].characterId!==e.id||fresh[0].characterName!==e.name)return false;
+  return savePartial({...r,entryId:e.id,observedName:e.name});
+ };
+ const resumePartial=async(a,q,r)=>{
+  if(!samePartial(r,a,q)||!id(r.entryId)||!safeName(r.observedName)||JSON.stringify(await partial())!==JSON.stringify(r))return null;
+  const m=a.preview.members.filter(m=>m.characterId===r.entryId&&m.folderId===q.parentFolderId&&[r.observedName,r.name].includes(m.characterName));
+  return m.length===1?{id:m[0].characterId,name:m[0].characterName}:null;
+ };
+ const finishPartial=async(a,q,entryId)=>{
+  const r=await partial();if(!samePartial(r,a,q)||r.entryId!==entryId)return false;
+  const s=await creationSnapshot(a);if(!s?.members.some(m=>m.characterId===entryId&&m.folderId===q.parentFolderId&&m.characterName===q.name))return false;
+  await store.remove(PARTIAL);return !await partial();
+ };
+ // Legacy recovery requires a local, explicit selection of ID + old and new
+ // name. This is not exposed to remote tools; normal PC operations unchanged.
+ const approvePartial=async(q)=>{
+  if(!q||Object.keys(q).length!==4||!id(q.parentFolderId)||!id(q.entryId)||!safeName(q.observedName)||!safeName(q.name)||await flight()||await groupFlight())return {state:"npc_partial_blocked",reason:"invalid_or_busy"};
+  const g=await get();if(!g)return {state:"npc_partial_blocked",reason:"grant_missing"};
+  const r=await partial();if(r&&(r.rootId!==g.rootId||r.parentFolderId!==q.parentFolderId||r.name!==q.name||r.entryId&&r.entryId!==q.entryId))return {state:"npc_partial_blocked",reason:"different_partial_pending"};
+  const s=await scan();if(!s||s.p.rootId!==g.rootId||s.p.collapsed.length||!same(g,await get()))return {state:"npc_partial_blocked",reason:"scope_unverified"};
+  if(s.p.members.filter(m=>m.characterId===q.entryId&&m.folderId===q.parentFolderId&&m.characterName===q.observedName).length!==1||s.p.members.some(m=>m.characterId!==q.entryId&&m.folderId===q.parentFolderId&&m.characterName.normalize("NFC").toLocaleLowerCase("pt-BR")===q.name.normalize("NFC").toLocaleLowerCase("pt-BR")))return {state:"npc_partial_blocked",reason:"identity_unverified"};
+  const check=await chromeApi.scripting.executeScript({target:{tabId:s.context.tabId,frameIds:[0]},func:()=>!Array.from(document.querySelectorAll(".ui-dialog,.swal2-popup.swal2-modal[role=\"dialog\"],#journalmenu.d20contextmenu")).some(d=>d.getClientRects().length&&getComputedStyle(d).visibility!=="hidden"&&getComputedStyle(d).display!=="none")});
+  if(check.length!==1||check[0].frameId!==0||check[0].result!==true||!same(g,await get())||await flight()||await groupFlight())return {state:"npc_partial_blocked",reason:"ui_busy"};
+  const next={...q,grantId:g.grantId,rootId:g.rootId,requestId:nonce()};
+  if(!await savePartial(next))return {state:"npc_partial_blocked",reason:"checkpoint_failed"};
+  return {state:"npc_partial_approved",entryId:q.entryId,parentFolderId:q.parentFolderId,name:q.name};
+ };
  const prepareCreation=async(q,deadline)=>{
   lastScopeReason="unclassified";
   if(await flight())return scopeFail("npc_recovery_pending");if(clock()>=deadline)return scopeFail("deadline_expired");const g=await get();if(!g)return scopeFail("grant_missing");
@@ -215,8 +259,8 @@ function createPolicy({chromeApi,enabled,clock=Date.now,nonce=()=>crypto.randomU
  const pendingNamingCurrent=async a=>{const f=await flight();return !!a&&f?.kind==="journal_creation"&&f.phase==="input_possible"&&f.requestId===a.requestId&&f.grantId===a.grant.grantId&&f.rootId===a.rootId&&JSON.stringify(f.context)===JSON.stringify(a.context)&&same(a.grant,await get())&&await access()};
  const diagnosticCurrent=async a=>!!a&&same(a.grant,await get())&&await access();
  const status=async()=>{const g=await get();return {state:g?"npc_folder_approved":"npc_folder_idle",folderName:FOLDER,...(g?{campaignId:g.campaignId,rootId:g.rootId,approvedAt:g.approvedAt}:{})}};
- return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation,groupFlight,prepareGroup,groupCurrent,beginGroup,checkpointGroup,clearGroup,diagnosticContext,diagnosticCurrent,scopeReason,markCreationInput,reconcilePrepared,pendingNamingContext,pendingNamingCurrent,recordCreationEvidence,readCreationEvidence};
+ return {approve,revoke,resolve,current,verify,flight,begin,clearFlight,recoveryScope,status,page,verifyPage,prepareCreation,creationSnapshot,beginCreation,groupFlight,prepareGroup,groupCurrent,beginGroup,checkpointGroup,clearGroup,diagnosticContext,diagnosticCurrent,scopeReason,markCreationInput,reconcilePrepared,pendingNamingContext,pendingNamingCurrent,recordCreationEvidence,readCreationEvidence,partial,beginPartial,checkpointPartial,resumePartial,finishPartial,approvePartial};
 }
 function validQuery(q){return !!q&&Object.keys(q).length===3&&Number.isSafeInteger(q.offset)&&q.offset>=0&&q.offset<=2000&&Number.isSafeInteger(q.limit)&&q.limit>=1&&q.limit<=100&&(q.snapshot===null||typeof q.snapshot==="string"&&/^[a-f0-9]{64}$/.test(q.snapshot));}
-const api={inspectRoot,validPreview,validGrant,validQuery,createPolicy,KEY,FLIGHT,GROUP};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcFolderPolicy=api;
+const api={inspectRoot,validPreview,validGrant,validQuery,createPolicy,KEY,FLIGHT,GROUP,PARTIAL};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcFolderPolicy=api;
 })(globalThis);

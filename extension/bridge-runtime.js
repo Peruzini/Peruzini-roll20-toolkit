@@ -35,7 +35,7 @@ chrome.runtime.onInstalled.addListener(()=>{withAccess(()=>bridgeAgent.initializ
 chrome.runtime.onStartup.addListener(()=>{withAccess(()=>bridgeAgent.initialize()).catch(()=>{});});
 chrome.alarms.onAlarm.addListener(alarm=>{if(alarm.name===PeruziniBridgeAgent.ALARM)withAccess(()=>bridgeAgent.heartbeat()).catch(()=>{});});
 chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
- if(sender.id!==chrome.runtime.id||sender.url!==chrome.runtime.getURL("sidepanel.html")||!msg||typeof msg!=="object"||!["bridge_pair","bridge_status","bridge_disconnect","bridge_read_enable","bridge_read_disable","bridge_write_arm","bridge_write_cancel","bridge_journal_preview","bridge_journal_approve","bridge_journal_cancel","bridge_journal_status","bridge_journal_recover","bridge_npc_folder_approve","bridge_npc_folder_revoke","bridge_npc_folder_status","bridge_npc_menu_diagnostic"].includes(msg.action))return false;
+ if(sender.id!==chrome.runtime.id||sender.url!==chrome.runtime.getURL("sidepanel.html")||!msg||typeof msg!=="object"||!["bridge_pair","bridge_status","bridge_disconnect","bridge_read_enable","bridge_read_disable","bridge_write_arm","bridge_write_cancel","bridge_journal_preview","bridge_journal_approve","bridge_journal_cancel","bridge_journal_status","bridge_journal_recover","bridge_npc_folder_approve","bridge_npc_folder_revoke","bridge_npc_folder_status","bridge_npc_menu_diagnostic","bridge_npc_partial_approve"].includes(msg.action))return false;
  const run=async()=>{
   await initialized;await startup.catch(()=>{});
   if(msg.action==="bridge_disconnect"){await chrome.storage.local.remove(READ_KEY);await journalController.revokeFolder();await journalController.cancel();const result=await bridgeAgent.disconnect();await pump.stop();return result;}
@@ -46,6 +46,7 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
   if(msg.action==="bridge_npc_folder_approve"){if(!await permission())return {state:"permission_required"};return journalController.approveFolder();}
   if(msg.action==="bridge_npc_folder_revoke")return journalController.revokeFolder();
   if(msg.action==="bridge_npc_folder_status")return journalController.folderStatus();
+  if(msg.action==="bridge_npc_partial_approve"){if(!await permission())return {state:"permission_required"};return journalController.approvePartial(msg.spec);}
   if(msg.action==="bridge_npc_menu_diagnostic"){if(!await permission())return {state:"permission_required"};return journalController.menuDiagnostic();}
   if(msg.action==="bridge_journal_cancel")return journalController.cancel();
   if(msg.action==="bridge_journal_status")return journalController.status();
