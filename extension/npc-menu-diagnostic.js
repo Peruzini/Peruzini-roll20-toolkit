@@ -44,8 +44,56 @@ function observeMenu(a,stage){
   return bad("unknown_stage");
  }catch{return bad("diagnostic_exception")}
 }
+// Passive inspection of the interrupted creation. No click, focus, typing,
+// scroll, dialog acceptance, or changes to the journal/flight.
+function observeNaming(a){
+ const blocked=reason=>({state:"naming_diagnostic_blocked",reason});
+ try{
+  const all=(r,q)=>Array.from(r.querySelectorAll(q));
+  const vis=e=>!!(e?.isConnected&&e.getClientRects().length&&getComputedStyle(e).visibility==="visible"&&getComputedStyle(e).display!=="none");
+  if(String(globalThis.campaign_id??"")!=="21274538")return blocked("campaign_mismatch");
+  const roots=all(document,"#journalfolderroot").filter(vis);if(roots.length!==1)return blocked("journal_missing");
+  const rows=all(roots[0],"li.dd-folder[data-globalfolderid]").filter(e=>e.getAttribute("data-globalfolderid")===a.rootId);
+  if(rows.length!==1)return blocked("root_unverified");
+  const root=rows[0],heads=Array.from(root.children).filter(e=>e.classList.contains("dd-content"));
+  if(heads.length!==1||heads[0].textContent.trim()!=="Peruzini NPC")return blocked("root_unverified");
+  const clean=(v,n=100)=>String(v??"").trim().replace(/\s+/g," ").slice(0,n);
+  const desc=e=>({tag:e.tagName.toLowerCase(),id:clean(e.id),classes:clean(typeof e.className==="string"?e.className:"",160),role:clean(e.getAttribute("role")),type:clean(e.getAttribute("type")),name:clean(e.getAttribute("name"))});
+  const lists=Array.from(root.children).filter(e=>e.tagName==="OL"&&e.classList.contains("dd-list"));
+  const folders=lists.length===1?Array.from(lists[0].children).filter(e=>e.classList.contains("dd-folder")).map(e=>({id:clean(e.getAttribute("data-globalfolderid")),name:clean(Array.from(e.children).find(h=>h.classList.contains("dd-content"))?.textContent,160)})).slice(0,100):[];
+  // Exclude character-sheet dialogs entirely; never return input values,
+  // GM notes, page text, HTML, character attributes or credentials.
+  const ds=all(document,'.ui-dialog,[role="dialog"],dialog,.modal').filter(vis);
+  const unique=ds.filter(e=>!ds.some(x=>x!==e&&x.contains(e)));
+  const dialogs=unique.slice(0,12).map(d=>{
+   if(d.matches('[data-characterid],[data-character-id]')||d.querySelector('[data-characterid],[data-character-id],.charsheet,iframe,[contenteditable="true"]'))return {excluded:true};
+   const fields=all(d,'input[type="text"],input:not([type])').filter(vis);
+   const titles=all(d,'.ui-dialog-title,.modal-title,[data-dialog-title]').filter(vis);
+   const title=titles.length===1?clean(titles[0].textContent):"";
+   // Only folder/naming-like dialog labels; unknown dialogs get structural
+   // metadata, without arbitrary body/title text or form values.
+   const folderLike=/folder|subfolder|pasta|subpasta/i.test(title)||/folder|subfolder/i.test(d.id+" "+d.className)||fields.some(e=>/folder/i.test(e.name+" "+e.id));
+   const buttons=all(d,'button,input[type="submit"],input[type="button"],[role="button"]').filter(vis).slice(0,12).map(e=>({...desc(e),label:folderLike?clean(e.tagName==="INPUT"?e.getAttribute("value"):e.textContent,60):""}));
+   return {...desc(d),title:folderLike?title:"",folderLike,inputs:fields.slice(0,8).map(desc),buttons};
+  });
+  const inline=all(root,'input[type="text"],input:not([type])').filter(vis).filter(e=>!e.closest('[data-itemid]')).slice(0,12).map(e=>({...desc(e),folderId:clean(e.closest('[data-globalfolderid]')?.getAttribute('data-globalfolderid'))}));
+  return {state:"naming_diagnostic_observed",requestId:a.requestId,rootId:a.rootId,directFolders:folders,visibleDialogs:dialogs,inlineInputs:inline,menuVisible:all(document,'#journalmenu.d20contextmenu').some(vis)};
+ }catch{return blocked("inspection_failed")}
+}
 function createDiagnostic({chromeApi,policy,sleep=ms=>new Promise(r=>setTimeout(r,ms)),nonce=()=>crypto.randomUUID()}){
  return async()=>{
+  const pending=await policy.flight?.();
+  if(pending){
+   const blocked=reason=>({state:"naming_diagnostic_blocked",reason});
+   if(pending.kind!=="journal_creation"||pending.phase!=="input_possible")return blocked("pending_not_creation_input");
+   try{
+    const a=await policy.pendingNamingContext();if(!a)return blocked("pending_scope_unverified");
+    const t=await chromeApi.tabs.get(a.context.tabId);if(!t.active||t.url!==a.context.url||t.windowId!==a.context.windowId)return blocked("editor_context_changed");
+    const r=await chromeApi.scripting.executeScript({target:{tabId:a.context.tabId,frameIds:[0]},world:"MAIN",func:observeNaming,args:[{rootId:a.rootId,requestId:a.requestId}]});
+    if(!await policy.pendingNamingCurrent(a))return blocked("pending_scope_changed");
+    return r.length===1&&r[0].frameId===0?r[0].result:blocked("inspection_unavailable");
+   }catch{return blocked("inspection_failed")}
+  }
   const blocked=reason=>({state:"menu_diagnostic_blocked",reason});
   const ctx=await policy.diagnosticContext();if(!ctx)return blocked("authorized_journal_unavailable");
   const target={tabId:ctx.context.tabId},a={rootId:ctx.rootId,nonce:nonce()};let attached=false,started=false;
@@ -66,5 +114,5 @@ function createDiagnostic({chromeApi,policy,sleep=ms=>new Promise(r=>setTimeout(
   finally{if(started)try{await inject("stop")}catch{}if(attached)try{await chromeApi.debugger.detach(target)}catch{}}
  };
 }
-const api={observeMenu,createDiagnostic};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcMenuDiagnostic=api;
+const api={observeMenu,observeNaming,createDiagnostic};if(typeof module!=="undefined"&&module.exports)module.exports=api;else root.PeruziniNpcMenuDiagnostic=api;
 })(globalThis);
